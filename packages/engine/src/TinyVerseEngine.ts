@@ -27,6 +27,7 @@ import {
   createManagedMaterial,
   createSharedOutlineMaterial,
   createSharedSceneUniforms,
+  type PaletteRole,
   type SharedSceneUniformsHandle,
 } from './materials/index';
 import {
@@ -1128,21 +1129,36 @@ export function createTinyVerseEngine(
     return record;
   };
 
+  const resolvePaletteRoleHex = (palette: PaletteSpec, role: PaletteRole): string => {
+    switch (role) {
+      case 'primary':
+        return palette.primary;
+      case 'secondary':
+        return palette.secondary;
+      case 'accent':
+        return palette.accent;
+      case 'awning0':
+        return palette.awning[0];
+      case 'awning1':
+        return palette.awning[1];
+      case 'ink':
+        return palette.ink;
+    }
+  };
+
   const applyPaletteToLiveMaterials = (
     item: MountedSceneRecord,
-    prevPalette: PaletteSpec,
     nextPalette: PaletteSpec,
   ): void => {
-    const colorMap = new Map<string, string>();
-    const mapRole = (prevHex: string, nextHex: string) => {
-      const a = prevHex.toLowerCase();
-      if (a !== nextHex.toLowerCase()) colorMap.set(a, nextHex);
-    };
-    mapRole(prevPalette.primary, nextPalette.primary);
-    mapRole(prevPalette.secondary, nextPalette.secondary);
-    mapRole(prevPalette.accent, nextPalette.accent);
-    mapRole(prevPalette.ink, nextPalette.ink);
-    const inkChanged = prevPalette.ink.toLowerCase() !== nextPalette.ink.toLowerCase();
+    const linearPalette: Array<THREE.Color | null> = [
+      null,
+      new THREE.Color(nextPalette.primary),
+      new THREE.Color(nextPalette.secondary),
+      new THREE.Color(nextPalette.accent),
+      new THREE.Color(nextPalette.awning[0]),
+      new THREE.Color(nextPalette.awning[1]),
+      new THREE.Color(nextPalette.ink),
+    ];
 
     const outlineReplacements = new Map<THREE.Material, THREE.Material>();
     const toonReplacements = new Map<THREE.Material, THREE.Material>();
@@ -1150,6 +1166,28 @@ export function createTinyVerseEngine(
 
     item.root.traverse((obj) => {
       if (!(obj instanceof THREE.Mesh)) return;
+
+      // In-place vertex color update for statically batched topper/layout geometry
+      const vertexRoles = obj.geometry?.userData?.paletteVertexRoles as Uint8Array | undefined;
+      if (vertexRoles) {
+        const colorAttr = obj.geometry.getAttribute('color');
+        if (colorAttr) {
+          let dirtyColors = false;
+          const count = Math.min(vertexRoles.length, colorAttr.count);
+          for (let i = 0; i < count; i++) {
+            const roleCode = vertexRoles[i];
+            if (roleCode >= 1 && roleCode <= 6) {
+              const c = linearPalette[roleCode]!;
+              colorAttr.setXYZ(i, c.r, c.g, c.b);
+              dirtyColors = true;
+            }
+          }
+          if (dirtyColors) {
+            colorAttr.needsUpdate = true;
+          }
+        }
+      }
+
       const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
       let changed = false;
       const nextMats = mats.map((m) => {
@@ -1157,7 +1195,10 @@ export function createTinyVerseEngine(
         const outlineMeta = m.userData?.outlineSpec as
           | { inkHex: string; widthMultiplier: number; usesSharedUniforms: boolean }
           | undefined;
-        if (inkChanged && outlineMeta?.usesSharedUniforms) {
+        if (
+          outlineMeta?.usesSharedUniforms &&
+          outlineMeta.inkHex.toLowerCase() !== nextPalette.ink.toLowerCase()
+        ) {
           let nextOutline = outlineReplacements.get(m);
           if (!nextOutline) {
             nextOutline = createSharedOutlineMaterial(
@@ -1182,11 +1223,13 @@ export function createTinyVerseEngine(
               alphaTest: number;
               side: THREE.Side;
               depthWrite: boolean;
+              paletteRole?: PaletteRole;
             }
           | undefined;
-        if (toonSpec && !toonSpec.hasMap) {
-          const mappedHex = colorMap.get(toonSpec.color.toLowerCase());
-          if (mappedHex) {
+        const role = (m.userData?.paletteRole ?? toonSpec?.paletteRole) as PaletteRole | undefined;
+        if (toonSpec && !toonSpec.hasMap && role) {
+          const mappedHex = resolvePaletteRoleHex(nextPalette, role);
+          if (mappedHex.toLowerCase() !== toonSpec.color.toLowerCase()) {
             let nextToon = toonReplacements.get(m);
             if (!nextToon) {
               nextToon = createManagedMaterial({
@@ -1200,6 +1243,7 @@ export function createTinyVerseEngine(
                 alphaTest: toonSpec.alphaTest,
                 side: toonSpec.side,
                 depthWrite: toonSpec.depthWrite,
+                paletteRole: role,
               });
               toonReplacements.set(m, nextToon);
               oldToDispose.add(m);
@@ -1231,15 +1275,15 @@ export function createTinyVerseEngine(
 
     if (envChanged) {
       syncMoodWeatherFromSpec(nextSpec, true);
+      if (activeStyle && activeStyleState !== null) {
+        activeStyle.applyEnvironment?.(activeStyleState, nextSpec.environment, nextSpec.palette);
+        if (isToonStyleState(activeStyleState) && activeStyleState.backdrop) {
+          activeStyleState.backdrop.mesh.visible = backdropVisible;
+        }
+      }
     }
     if (paletteChanged) {
-      applyPaletteToLiveMaterials(item, prevSpec.palette, nextSpec.palette);
-    }
-    if ((envChanged || paletteChanged) && activeStyle && activeStyleState !== null) {
-      activeStyle.applyEnvironment?.(activeStyleState, nextSpec.environment, nextSpec.palette);
-      if (isToonStyleState(activeStyleState) && activeStyleState.backdrop) {
-        activeStyleState.backdrop.mesh.visible = backdropVisible;
-      }
+      applyPaletteToLiveMaterials(item, nextSpec.palette);
     }
 
     let anyTextChanged = false;

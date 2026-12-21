@@ -41,6 +41,8 @@ export {
 
 export type ManagedMaterialKind = 'toon' | 'standard' | 'unlit' | 'glass';
 
+export type PaletteRole = 'primary' | 'secondary' | 'accent' | 'awning0' | 'awning1' | 'ink';
+
 export interface ManagedMaterialOptions {
   kind?: ManagedMaterialKind;
   color: string;
@@ -61,6 +63,8 @@ export interface ManagedMaterialOptions {
   emissiveIntensity?: number;
   /** Optional tag allowing staticBatcher to merge unrelated meshes sharing this batch group. */
   batchGroup?: string;
+  /** Optional semantic palette slot for exact, collision-free L1 palette updates (including baked meshes). */
+  paletteRole?: PaletteRole;
 }
 
 export interface ToonMaterialMeta {
@@ -74,6 +78,7 @@ export interface ToonMaterialMeta {
   alphaTest: number;
   side: THREE.Side;
   depthWrite: boolean;
+  paletteRole?: PaletteRole;
 }
 
 export interface OutlineMaterialMeta {
@@ -102,6 +107,7 @@ export function createManagedMaterial(options: ManagedMaterialOptions): THREE.Ma
     emissive,
     emissiveIntensity = 0,
     batchGroup,
+    paletteRole,
   } = options;
 
   if (kind === 'standard') {
@@ -121,6 +127,7 @@ export function createManagedMaterial(options: ManagedMaterialOptions): THREE.Ma
       mat.emissiveIntensity = emissiveIntensity;
     }
     if (batchGroup) mat.userData.batchGroup = batchGroup;
+    if (paletteRole) mat.userData.paletteRole = paletteRole;
     return mat;
   }
 
@@ -143,6 +150,7 @@ export function createManagedMaterial(options: ManagedMaterialOptions): THREE.Ma
       }
     }
     if (batchGroup) mat.userData.batchGroup = batchGroup;
+    if (paletteRole) mat.userData.paletteRole = paletteRole;
     return mat;
   }
 
@@ -165,6 +173,7 @@ export function createManagedMaterial(options: ManagedMaterialOptions): THREE.Ma
     const glassAlpha = float(Math.min(0.9, Math.max(0.08, opacity * 0.24))).add(gloss.mul(0.5));
     mat.opacityNode = mix(glassAlpha, float(0.96), rimInk);
     if (batchGroup) mat.userData.batchGroup = batchGroup;
+    if (paletteRole) mat.userData.paletteRole = paletteRole;
     return mat;
   }
 
@@ -224,9 +233,11 @@ export function createManagedMaterial(options: ManagedMaterialOptions): THREE.Ma
     alphaTest,
     side,
     depthWrite,
+    ...(paletteRole ? { paletteRole } : {}),
   } satisfies ToonMaterialMeta;
   if (uniforms) mat.userData.sceneUniforms = uniforms;
   if (batchGroup) mat.userData.batchGroup = batchGroup;
+  if (paletteRole) mat.userData.paletteRole = paletteRole;
   return mat;
 }
 

@@ -14,9 +14,11 @@ import {
   computeGridFrustumHalf,
   computeOrthoFrustum,
   computeSpringPop,
+  createManagedMaterial,
   createTinyVerseEngine,
   easeInOutCubic,
 } from '@tinyverse/engine';
+import { createToonStyle } from '@tinyverse/engine/styles/toon';
 import {
   InteractionController,
   MAX_CAMERA_ZOOM,
@@ -1089,48 +1091,188 @@ describe('Task 5 Fix Round 1 regressions', () => {
     engine.dispose();
   });
 
-  it('L1 palette-only updates refresh live materials without L3 rebuild, and L2-only edits skip unnecessary L1 work', async () => {
+  it('L1 palette-only updates refresh live and batched vertex-role materials without hex collisions or snapping mood transitions', async () => {
     const bakeSpy = vi.spyOn(staticBatcher, 'bakeStaticSubtree');
     const canvas = makeFakeCanvas();
     const renderer = makeFakeRenderer();
     const engine = createTinyVerseEngine(canvas, { rendererFactory: () => renderer });
-    await engine.init();
 
+    const baseToon = createToonStyle();
+    const applyEnvSpy = vi.fn(
+      (state: unknown, env: TinySceneSpec['environment'], palette: TinySceneSpec['palette']) => {
+        baseToon.applyEnvironment?.(state as never, env, palette);
+      },
+    );
+    engine.getRegistries().registerStyle({
+      ...baseToon,
+      applyEnvironment: applyEnvSpy,
+    });
+
+    // Register topper and layout using explicit paletteRole tags + a fixed #FFFFFF mesh with no role
+    engine.getRegistries().registerKit({
+      id: 'drink-kit',
+      name: 'Drink Kit',
+      presets: [],
+      toppers: {
+        flat_lid: (_topper, _container, ctx) => {
+          const g = new THREE.Group();
+          const cap = new THREE.Mesh(
+            new THREE.BoxGeometry(0.1, 0.05, 0.1),
+            createManagedMaterial({
+              kind: 'toon',
+              color: '#AAAAAA',
+              uniforms: ctx.uniforms,
+              paletteRole: 'secondary',
+            }),
+          );
+          cap.name = 'topper_secondary';
+          g.add(cap);
+          return g;
+        },
+      },
+      layouts: {
+        annex_slide: (_spec, ctx) => {
+          const g = new THREE.Group();
+          const accentMesh = new THREE.Mesh(
+            new THREE.BoxGeometry(0.1, 0.1, 0.1),
+            createManagedMaterial({
+              kind: 'toon',
+              color: '#AAAAAA',
+              uniforms: ctx.uniforms,
+              paletteRole: 'accent',
+            }),
+          );
+          accentMesh.name = 'layout_accent';
+          const awningMesh = new THREE.Mesh(
+            new THREE.BoxGeometry(0.1, 0.04, 0.1),
+            createManagedMaterial({
+              kind: 'toon',
+              color: '#FFFFFF',
+              uniforms: ctx.uniforms,
+              paletteRole: 'awning0',
+            }),
+          );
+          awningMesh.name = 'layout_awning0';
+          const fixedWhite = new THREE.Mesh(
+            new THREE.BoxGeometry(0.05, 0.05, 0.05),
+            createManagedMaterial({
+              kind: 'toon',
+              color: '#FFFFFF',
+              uniforms: ctx.uniforms,
+            }),
+          );
+          fixedWhite.name = 'layout_fixed_white';
+          g.add(accentMesh, awningMesh, fixedWhite);
+          return g;
+        },
+      },
+    });
+
+    await engine.init();
     const street = createStreetAddon();
     const streetState = engine.useAddon(street);
-    const base = makeBaseSpec();
-    await engine.loadSpec(base, { animateEntrance: false });
 
-    // Palette-only L1 edit updates container/outline materials without calling bakeStaticSubtree
+    // Intentionally share initial hexes across secondary/accent (#AAAAAA) and awning0/fixed (#FFFFFF)
+    const base = makeBaseSpec({
+      palette: {
+        primary: '#EFE7DB',
+        secondary: '#AAAAAA',
+        accent: '#AAAAAA',
+        awning: ['#FFFFFF', '#4DA3D9'],
+        ink: '#1F1A17',
+      },
+    });
+    await engine.loadSpec(base, { animateEntrance: false });
+    expect(bakeSpy).toHaveBeenCalledTimes(1);
+
+    const active = streetState.host.getMounted()[0];
+    let batchedMesh: THREE.Mesh | null = null;
+    active.contentGroup.traverse((obj) => {
+      if (obj instanceof THREE.Mesh && obj.name === 'batched_opaque_toon') {
+        batchedMesh = obj;
+      }
+    });
+    expect(batchedMesh).not.toBeNull();
+    const roles = batchedMesh!.geometry.userData.paletteVertexRoles as Uint8Array;
+    expect(roles).toBeInstanceOf(Uint8Array);
+    expect(roles.includes(2)).toBe(true); // secondary
+    expect(roles.includes(3)).toBe(true); // accent
+    expect(roles.includes(4)).toBe(true); // awning0
+    expect(roles.includes(0)).toBe(true); // fixed white
+
+    // Start a mid-flight mood transition so we can prove palette-only L1 never snaps it
+    engine.setMood('sunset', false);
+    const applyEnvCallsBeforePalette = applyEnvSpy.mock.calls.length;
+    const lightBeforePalette = streetState.host.uniforms.getLightColor();
+
+    // Update palette roles distinctly (including splitting shared #AAAAAA and changing awning0 away from #FFFFFF)
     const paletteSpec = structuredClone(base);
-    paletteSpec.palette.primary = '#123456';
-    paletteSpec.palette.ink = '#221133';
+    paletteSpec.palette = {
+      primary: '#123456',
+      secondary: '#22AA44',
+      accent: '#EE5522',
+      awning: ['#3366FF', '#4DA3D9'],
+      ink: '#221133',
+    };
     const level1 = await engine.updateSpec(paletteSpec);
     expect(level1).toBe('L1_UNIFORM');
     expect(bakeSpy).toHaveBeenCalledTimes(1);
 
-    const active = streetState.host.getMounted()[0];
-    let foundUpdatedColor = false;
+    // Must NOT call applyEnvironment or snap the active mood transition
+    expect(applyEnvSpy).toHaveBeenCalledTimes(applyEnvCallsBeforePalette);
+    expect(streetState.host.uniforms.getLightColor()).toBe(lightBeforePalette);
+
+    // Verify baked vertex colors updated per role while fixed #FFFFFF stayed unchanged
+    const colorAttr = batchedMesh!.geometry.getAttribute('color');
+    const expSec = new THREE.Color('#22AA44');
+    const expAcc = new THREE.Color('#EE5522');
+    const expAwn0 = new THREE.Color('#3366FF');
+    const expWhite = new THREE.Color('#FFFFFF');
+    for (let i = 0; i < roles.length; i++) {
+      const r = colorAttr.getX(i);
+      const g = colorAttr.getY(i);
+      const b = colorAttr.getZ(i);
+      if (roles[i] === 2) {
+        expect(r).toBeCloseTo(expSec.r, 5);
+        expect(g).toBeCloseTo(expSec.g, 5);
+        expect(b).toBeCloseTo(expSec.b, 5);
+      } else if (roles[i] === 3) {
+        expect(r).toBeCloseTo(expAcc.r, 5);
+        expect(g).toBeCloseTo(expAcc.g, 5);
+        expect(b).toBeCloseTo(expAcc.b, 5);
+      } else if (roles[i] === 4) {
+        expect(r).toBeCloseTo(expAwn0.r, 5);
+        expect(g).toBeCloseTo(expAwn0.g, 5);
+        expect(b).toBeCloseTo(expAwn0.b, 5);
+      } else if (roles[i] === 0) {
+        expect(r).toBeCloseTo(expWhite.r, 5);
+        expect(g).toBeCloseTo(expWhite.g, 5);
+        expect(b).toBeCloseTo(expWhite.b, 5);
+      }
+    }
+
+    // Verify unbaked container primary and outline ink updated
+    let foundUpdatedPrimary = false;
     let foundUpdatedInk = false;
     active.root.traverse((obj) => {
       if (!(obj instanceof THREE.Mesh)) return;
       const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
       for (const m of mats) {
-        if (m.userData?.toonSpec?.color?.toLowerCase() === '#123456') foundUpdatedColor = true;
+        if (m.userData?.toonSpec?.color?.toLowerCase() === '#123456') foundUpdatedPrimary = true;
         if (m.userData?.outlineSpec?.inkHex?.toLowerCase() === '#221133') foundUpdatedInk = true;
       }
     });
-    expect(foundUpdatedColor).toBe(true);
+    expect(foundUpdatedPrimary).toBe(true);
     expect(foundUpdatedInk).toBe(true);
 
     // L2-only edit must NOT increment uniformUpdates or snap active mood transition
     const uniformsBeforeL2 = engine.getStats().uniformUpdates;
-    engine.setMood('sunset', false); // mid-transition mood
     const l2Only = structuredClone(paletteSpec);
     l2Only.attachments = [l2Only.attachments[0]];
     const level2 = await engine.updateSpec(l2Only);
     expect(level2).toBe('L2_ATTACHMENTS');
     expect(engine.getStats().uniformUpdates).toBe(uniformsBeforeL2);
+    expect(applyEnvSpy).toHaveBeenCalledTimes(applyEnvCallsBeforePalette);
     expect(bakeSpy).toHaveBeenCalledTimes(1);
 
     engine.dispose();

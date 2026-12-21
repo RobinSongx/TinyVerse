@@ -407,6 +407,7 @@ export function buildContainer(
       uniforms: ctx.uniforms,
       preserveMapBrightness: wrapTex ? 0.74 : 0.16,
       receiveSnow: !wrapTex,
+      paletteRole: wrapTex ? undefined : 'primary',
     });
     const topMat = createManagedMaterial({
       kind: 'toon',
@@ -415,6 +416,7 @@ export function buildContainer(
       uniforms: ctx.uniforms,
       preserveMapBrightness: lidTopTex ? 0.74 : 0.18,
       receiveSnow: true,
+      paletteRole: !lidTopTex && !spec.topper?.color ? 'primary' : undefined,
     });
 
     const mesh = new THREE.Mesh(geo, [topMat, sideMat]);
@@ -452,6 +454,7 @@ export function buildContainer(
         kind: 'toon',
         color: tier.color ?? spec.palette.primary,
         uniforms: ctx.uniforms,
+        paletteRole: tier.color ? undefined : 'primary',
       });
       const tierMesh = new THREE.Mesh(tierGeo, tierMat);
       tierMesh.name = `container_tier_${i}`;
@@ -505,6 +508,7 @@ export function buildContainer(
       color: liquidColor ?? spec.palette.primary,
       uniforms: ctx.uniforms,
       preserveMapBrightness: 0.35,
+      paletteRole: liquidColor ? undefined : 'primary',
     });
     const liq = new THREE.Mesh(liqGeo, liqMat);
     liq.name = 'container_liquid';
@@ -525,6 +529,7 @@ export function buildContainer(
     transparent: translucent,
     depthWrite: true,
     opacity: translucent && !wrapTex ? 0.65 : 1.0,
+    paletteRole: wrapTex ? undefined : 'primary',
   });
   const cup = new THREE.Mesh(cupGeo, cupMat);
   cup.name = 'container_cup';
@@ -539,6 +544,7 @@ export function buildContainer(
     kind: 'toon',
     color: translucent ? '#FAF8F4' : spec.topper?.color ?? spec.palette.secondary,
     uniforms: ctx.uniforms,
+    paletteRole: !translucent && !spec.topper?.color ? 'secondary' : undefined,
   });
   const rim = new THREE.Mesh(rimGeo, rimMat);
   rim.name = 'container_rim';

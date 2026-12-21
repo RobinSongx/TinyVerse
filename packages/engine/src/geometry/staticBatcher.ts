@@ -5,6 +5,7 @@ import {
   createSharedSceneUniforms,
   createVertexColoredToonMaterial,
   type OutlineMaterialMeta,
+  type PaletteRole,
   type SharedSceneUniformsHandle,
   type ToonMaterialMeta,
 } from '../materials/index';
@@ -12,12 +13,22 @@ import { computeSmoothNormals } from './smoothNormals';
 
 const NOOP_RAYCAST = () => {};
 
+const PALETTE_ROLE_CODES: Record<PaletteRole, number> = {
+  primary: 1,
+  secondary: 2,
+  accent: 3,
+  awning0: 4,
+  awning1: 5,
+  ink: 6,
+};
+
 interface IndexedChunk {
   positions: Float32Array;
   normals?: Float32Array;
   uvs?: Float32Array;
   colors?: Float32Array;
   toonMeta?: Float32Array;
+  paletteRoles?: Uint8Array;
   smoothNormals?: Float32Array;
   indices: Uint32Array;
   vertexCount: number;
@@ -30,6 +41,7 @@ function mergeChunks(
     hasUvs?: boolean;
     hasColors?: boolean;
     hasToonMeta?: boolean;
+    hasPaletteRoles?: boolean;
     hasSmoothNormals?: boolean;
   },
 ): THREE.BufferGeometry {
@@ -45,6 +57,7 @@ function mergeChunks(
   const uvs = opts.hasUvs ? new Float32Array(totalVerts * 2) : null;
   const colors = opts.hasColors ? new Float32Array(totalVerts * 3) : null;
   const toonMeta = opts.hasToonMeta ? new Float32Array(totalVerts * 2) : null;
+  const paletteRoles = opts.hasPaletteRoles ? new Uint8Array(totalVerts) : null;
   const smoothNormals = opts.hasSmoothNormals ? new Float32Array(totalVerts * 3) : null;
   const indices = totalVerts > 65535 ? new Uint32Array(totalIndices) : new Uint16Array(totalIndices);
 
@@ -56,6 +69,7 @@ function mergeChunks(
     if (uvs && c.uvs) uvs.set(c.uvs, vOff * 2);
     if (colors && c.colors) colors.set(c.colors, vOff * 3);
     if (toonMeta && c.toonMeta) toonMeta.set(c.toonMeta, vOff * 2);
+    if (paletteRoles && c.paletteRoles) paletteRoles.set(c.paletteRoles, vOff);
     if (smoothNormals && c.smoothNormals) smoothNormals.set(c.smoothNormals, vOff * 3);
     for (let i = 0; i < c.indices.length; i++) {
       indices[iOff + i] = c.indices[i] + vOff;
@@ -71,6 +85,7 @@ function mergeChunks(
   if (colors) geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   if (toonMeta) geo.setAttribute('aToonMeta', new THREE.BufferAttribute(toonMeta, 2));
   if (smoothNormals) geo.setAttribute('aSmoothNormal', new THREE.BufferAttribute(smoothNormals, 3));
+  if (paletteRoles) geo.userData.paletteVertexRoles = paletteRoles;
   geo.setIndex(new THREE.BufferAttribute(indices, 1));
   geo.computeBoundingBox();
   geo.computeBoundingSphere();
@@ -90,7 +105,12 @@ function extractSlice(
   options: {
     needNormals?: boolean;
     needUvs?: boolean;
-    toonMeta?: { hex: string; preserveHalf: number; receiveSnow: number };
+    toonMeta?: {
+      hex: string;
+      preserveHalf: number;
+      receiveSnow: number;
+      paletteRole?: PaletteRole;
+    };
     outlineScale?: number;
   },
 ): IndexedChunk | null {
@@ -142,6 +162,13 @@ function extractSlice(
   const uvs = options.needUvs && uvAttr ? new Float32Array(vCount * 2) : undefined;
   const colors = options.toonMeta ? new Float32Array(vCount * 3) : undefined;
   const toonMeta = options.toonMeta ? new Float32Array(vCount * 2) : undefined;
+  const paletteRoles = options.toonMeta ? new Uint8Array(vCount) : undefined;
+  const roleCode = options.toonMeta?.paletteRole
+    ? (PALETTE_ROLE_CODES[options.toonMeta.paletteRole] ?? 0)
+    : 0;
+  if (paletteRoles && roleCode > 0) {
+    paletteRoles.fill(roleCode);
+  }
   const smoothNormals = smoothAttr ? new Float32Array(vCount * 3) : undefined;
 
   if (normals) _normMat.getNormalMatrix(relMatrix);
@@ -206,6 +233,7 @@ function extractSlice(
     uvs,
     colors,
     toonMeta,
+    paletteRoles,
     smoothNormals,
     indices: outIndices,
     vertexCount: vCount,
@@ -330,12 +358,16 @@ export function bakeStaticSubtree(
                 captureUniforms(mat);
                 const toonMeta = mat.userData.toonSpec as ToonMaterialMeta | undefined;
                 if (toonMeta && isBatchableOpaqueToon(toonMeta)) {
+                  const paletteRole = (mat.userData.paletteRole ?? toonMeta.paletteRole) as
+                    | PaletteRole
+                    | undefined;
                   const chunk = extractSlice(geo, relMatrix, g.start, g.count, {
                     needNormals: true,
                     toonMeta: {
                       hex: toonMeta.color,
                       preserveHalf: toonMeta.preserveMapBrightness * 0.5,
                       receiveSnow: toonMeta.receiveSnow ? 1 : 0,
+                      paletteRole,
                     },
                   });
                   if (chunk) stagedOpaque.push(chunk);
@@ -405,12 +437,16 @@ export function bakeStaticSubtree(
                 toRemove.add(node);
               }
             } else if (toonMeta && isBatchableOpaqueToon(toonMeta)) {
+              const paletteRole = (mat.userData.paletteRole ?? toonMeta.paletteRole) as
+                | PaletteRole
+                | undefined;
               const chunk = extractSlice(geo, relMatrix, 0, totalCount, {
                 needNormals: true,
                 toonMeta: {
                   hex: toonMeta.color,
                   preserveHalf: toonMeta.preserveMapBrightness * 0.5,
                   receiveSnow: toonMeta.receiveSnow ? 1 : 0,
+                  paletteRole,
                 },
               });
               if (chunk) {
@@ -529,6 +565,7 @@ export function bakeStaticSubtree(
       hasNormals: true,
       hasColors: true,
       hasToonMeta: true,
+      hasPaletteRoles: true,
     });
     const mat = createVertexColoredToonMaterial(sharedUniforms);
     const mesh = new THREE.Mesh(geo, mat);

@@ -21,6 +21,7 @@ export {
   type ManagedMaterialKind,
   type ManagedMaterialOptions,
   type OutlineMaterialMeta,
+  type PaletteRole,
   type SharedSceneUniformsHandle,
   type ToonMaterialMeta,
 } from './materials/index';
