@@ -1300,4 +1300,81 @@ describe('Task 5 Fix Round 1 regressions', () => {
 
     engine.dispose();
   });
+
+  it('rounded_box decorations (crease, ribbon, frame, flap without topper color) update on L1 palette-only edits', async () => {
+    const bakeSpy = vi.spyOn(staticBatcher, 'bakeStaticSubtree');
+    const canvas = makeFakeCanvas();
+    const renderer = makeFakeRenderer();
+    const engine = createTinyVerseEngine(canvas, { rendererFactory: () => renderer });
+    await engine.init();
+
+    const street = createStreetAddon();
+    const streetState = engine.useAddon(street);
+
+    // Load rounded_box with ribbon + windowFront (no topper override)
+    const ribbonSpec = makeBaseSpec({
+      id: 'box-ribbon',
+      container: {
+        shape: 'rounded_box',
+        width: 0.34,
+        depth: 0.3,
+        height: 0.36,
+        bevelRadius: 0.025,
+        lidStyle: 'ribbon',
+        windowFront: true,
+      },
+      topper: undefined,
+    });
+    await engine.loadSpec(ribbonSpec, { animateEntrance: false });
+    expect(bakeSpy).toHaveBeenCalledTimes(1);
+
+    const nextRibbon = structuredClone(ribbonSpec);
+    nextRibbon.palette = {
+      primary: '#112233',
+      secondary: '#44AA66',
+      accent: '#DD4433',
+      awning: ['#FFFFFF', '#DD4433'],
+      ink: '#221144',
+    };
+    expect(await engine.updateSpec(nextRibbon)).toBe('L1_UNIFORM');
+    expect(bakeSpy).toHaveBeenCalledTimes(1);
+
+    const activeRibbon = streetState.host.getMounted()[0];
+    const crease = activeRibbon.containerGroup.getObjectByName('container_lid_crease') as THREE.Mesh;
+    const ribbonX = activeRibbon.containerGroup.getObjectByName('container_ribbon_x') as THREE.Mesh;
+    const winGroup = activeRibbon.containerGroup.getObjectByName('container_window_front')!;
+    const frameBar = winGroup.children.find(
+      (c): c is THREE.Mesh => c instanceof THREE.Mesh && c.name !== 'container_window_glass',
+    )!;
+    expect((crease.material as THREE.Material).userData?.toonSpec?.color?.toLowerCase()).toBe('#221144');
+    expect((ribbonX.material as THREE.Material).userData?.toonSpec?.color?.toLowerCase()).toBe('#dd4433');
+    expect((frameBar.material as THREE.Material).userData?.toonSpec?.color?.toLowerCase()).toBe('#44aa66');
+
+    // Load rounded_box with tuck_flap and NO topper so flap inherits secondary palette role
+    const flapSpec = makeBaseSpec({
+      id: 'box-flap',
+      container: {
+        shape: 'rounded_box',
+        width: 0.34,
+        depth: 0.3,
+        height: 0.36,
+        bevelRadius: 0.025,
+        lidStyle: 'tuck_flap',
+      },
+      topper: undefined,
+    });
+    await engine.loadSpec(flapSpec, { animateEntrance: false });
+    expect(bakeSpy).toHaveBeenCalledTimes(2);
+
+    const nextFlap = structuredClone(flapSpec);
+    nextFlap.palette.secondary = '#7733CC';
+    expect(await engine.updateSpec(nextFlap)).toBe('L1_UNIFORM');
+    expect(bakeSpy).toHaveBeenCalledTimes(2);
+
+    const activeFlap = streetState.host.getMounted()[0];
+    const flap = activeFlap.containerGroup.getObjectByName('container_lid_flap') as THREE.Mesh;
+    expect((flap.material as THREE.Material).userData?.toonSpec?.color?.toLowerCase()).toBe('#7733cc');
+
+    engine.dispose();
+  });
 });

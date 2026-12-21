@@ -262,6 +262,7 @@ function buildRoundedBoxDecorations(
       color: sceneSpec.palette.ink,
       uniforms: ctx.uniforms,
       preserveMapBrightness: 0.1,
+      paletteRole: 'ink',
     });
     const crease = new THREE.Mesh(creaseGeo, creaseMat);
     crease.name = 'container_lid_crease';
@@ -275,6 +276,7 @@ function buildRoundedBoxDecorations(
       kind: 'toon',
       color: lidColor,
       uniforms: ctx.uniforms,
+      paletteRole: sceneSpec.topper?.color ? undefined : 'secondary',
     });
     const flap = new THREE.Mesh(flapGeo, flapMat);
     flap.name = 'container_lid_flap';
@@ -289,6 +291,7 @@ function buildRoundedBoxDecorations(
       color: accentColor,
       uniforms: ctx.uniforms,
       preserveMapBrightness: 0.25,
+      paletteRole: 'accent',
     });
     const bandThickness = Math.min(0.036, Math.min(width, depth) * 0.14);
 
@@ -360,6 +363,7 @@ function buildRoundedBoxDecorations(
       kind: 'toon',
       color: sceneSpec.palette.secondary,
       uniforms: ctx.uniforms,
+      paletteRole: 'secondary',
     });
     const topBar = new THREE.Mesh(new THREE.BoxGeometry(winW + border * 2, border, 0.005), frameMat);
     topBar.position.y = winH * 0.5 + border * 0.5;
