@@ -42,6 +42,7 @@ export class TinyVerseElement extends BaseElement {
   private initialized = false;
   private initSeq = 0;
   private fetchSeq = 0;
+  private specLoadSeq = 0;
 
   get src(): string | null {
     return this.readAttr('src');
@@ -78,6 +79,7 @@ export class TinyVerseElement extends BaseElement {
     }
     this.pendingSpec = validated.spec;
     if (this.engine && this.initialized) {
+      this.specLoadSeq += 1;
       await this.engine.loadSpec(validated.spec);
     }
   }
@@ -178,7 +180,21 @@ export class TinyVerseElement extends BaseElement {
       }
 
       instance.start();
+      const specLoadSeqBeforeReady = this.specLoadSeq;
+      const fetchSeqBeforeReady = this.fetchSeq;
+      const srcBeforeReady = this.src;
       this.emitEvent('tinyverse-ready', { backend });
+
+      if (!this.connected || seq !== this.initSeq || this.engine !== instance) {
+        return;
+      }
+      if (
+        this.specLoadSeq !== specLoadSeqBeforeReady ||
+        this.fetchSeq !== fetchSeqBeforeReady ||
+        this.src !== srcBeforeReady
+      ) {
+        return;
+      }
 
       const initialSrc = this.src;
       if (initialSrc) {
@@ -234,6 +250,9 @@ export class TinyVerseElement extends BaseElement {
     if (this.hostContainer) return this.hostContainer;
     if (typeof this.attachShadow === 'function' && typeof document !== 'undefined') {
       const shadow = this.shadowRoot ?? this.attachShadow({ mode: 'open' });
+      const style = document.createElement('style');
+      style.textContent = ':host { display: block; width: 100%; height: 100%; }';
+      shadow.appendChild(style);
       const container = document.createElement('div');
       container.style.width = '100%';
       container.style.height = '100%';

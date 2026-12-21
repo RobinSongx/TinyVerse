@@ -322,6 +322,8 @@ function sanitizeSignboard(raw: unknown, label: string, warnings: string[]): Sig
   };
 }
 
+const UNSAFE_SURFACE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 function sanitizeSurfaces(raw: unknown, warnings: string[]): Record<string, SurfaceSpec> {
   if (!isRecord(raw)) {
     warnings.push('surfaces missing/invalid, using {}');
@@ -329,6 +331,10 @@ function sanitizeSurfaces(raw: unknown, warnings: string[]): Record<string, Surf
   }
   const out: Record<string, SurfaceSpec> = {};
   for (const [key, entry] of Object.entries(raw)) {
+    if (UNSAFE_SURFACE_KEYS.has(key)) {
+      warnings.push(`surfaces.${key} is disallowed, skipping`);
+      continue;
+    }
     if (!isRecord(entry)) {
       warnings.push(`surfaces.${key} invalid, skipping`);
       continue;

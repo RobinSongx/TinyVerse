@@ -15,12 +15,14 @@ import type {
   PhotoRenderRequest,
   PhotoRenderResult,
 } from '../types';
+import { DEFAULT_API_TIMEOUT_MS, createTimeoutSignal } from './http';
 
 export interface GeminiProviderOptions {
   apiKey: string;
   vlmModel?: string;
   imageModel?: string;
   fetchImpl?: typeof fetch;
+  timeoutMs?: number;
 }
 
 function extractInlineImage(json: unknown): { imageBuffer: Buffer; mimeType: string } {
@@ -55,6 +57,7 @@ export function createGeminiProvider(options: GeminiProviderOptions): AiProvider
     vlmModel = 'gemini-2.5-flash',
     imageModel = 'gemini-2.5-flash-image',
     fetchImpl = fetch,
+    timeoutMs = DEFAULT_API_TIMEOUT_MS,
   } = options;
 
   if (!apiKey) {
@@ -70,6 +73,7 @@ export function createGeminiProvider(options: GeminiProviderOptions): AiProvider
         'x-goog-api-key': apiKey,
       },
       body: JSON.stringify(body),
+      signal: createTimeoutSignal(timeoutMs),
     });
     if (!res.ok) {
       const txt = await res.text().catch(() => '');

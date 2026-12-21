@@ -14,6 +14,12 @@ import type {
   PhotoRenderRequest,
   PhotoRenderResult,
 } from '../types';
+import {
+  DEFAULT_API_TIMEOUT_MS,
+  DEFAULT_DOWNLOAD_TIMEOUT_MS,
+  assertAllowedImageUrl,
+  createTimeoutSignal,
+} from './http';
 
 export interface DashScopeProviderOptions {
   apiKey: string;
@@ -22,6 +28,9 @@ export interface DashScopeProviderOptions {
   vlmModel?: string;
   imageModel?: string;
   fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+  downloadTimeoutMs?: number;
+  allowInsecureHttp?: boolean;
 }
 
 function resolveDashScopeHost(baseUrl?: string, region?: string): string {
@@ -33,22 +42,22 @@ function resolveDashScopeHost(baseUrl?: string, region?: string): string {
     : 'https://dashscope.aliyuncs.com';
 }
 
-function extractDashScopeImageUrl(json: unknown): string {
+function extractDashScopeImageUrl(json: unknown, allowInsecureHttp: boolean): string {
   if (isRecord(json) && isRecord(json.output)) {
     const choices = Array.isArray(json.output.choices) ? json.output.choices : [];
     for (const ch of choices) {
       if (!isRecord(ch) || !isRecord(ch.message)) continue;
       const content = Array.isArray(ch.message.content) ? ch.message.content : [];
       for (const part of content) {
-        if (isRecord(part) && typeof part.image === 'string' && part.image.startsWith('http')) {
-          return part.image;
+        if (isRecord(part) && typeof part.image === 'string' && part.image.trim().length > 0) {
+          return assertAllowedImageUrl(part.image.trim(), 'DashScope', allowInsecureHttp);
         }
       }
     }
     const results = Array.isArray(json.output.results) ? json.output.results : [];
     for (const item of results) {
-      if (isRecord(item) && typeof item.url === 'string' && item.url.startsWith('http')) {
-        return item.url;
+      if (isRecord(item) && typeof item.url === 'string' && item.url.trim().length > 0) {
+        return assertAllowedImageUrl(item.url.trim(), 'DashScope', allowInsecureHttp);
       }
     }
   }
@@ -63,6 +72,9 @@ export function createDashScopeProvider(options: DashScopeProviderOptions): AiPr
     vlmModel = 'qwen3.5-flash',
     imageModel = 'wan2.7-image',
     fetchImpl = fetch,
+    timeoutMs = DEFAULT_API_TIMEOUT_MS,
+    downloadTimeoutMs = DEFAULT_DOWNLOAD_TIMEOUT_MS,
+    allowInsecureHttp = false,
   } = options;
 
   if (!apiKey) {
@@ -87,14 +99,17 @@ export function createDashScopeProvider(options: DashScopeProviderOptions): AiPr
         input: { messages: [{ role: 'user', content }] },
         parameters: { size, n: 1, prompt_extend: false, ...extraParameters },
       }),
+      signal: createTimeoutSignal(timeoutMs),
     });
     if (!res.ok) {
       const txt = await res.text().catch(() => '');
       throw new Error(`DashScope ${imageModel} HTTP ${res.status}: ${txt.slice(0, 220)}`);
     }
     const json: unknown = await res.json();
-    const imgUrl = extractDashScopeImageUrl(json);
-    const dl = await fetchImpl(imgUrl);
+    const imgUrl = extractDashScopeImageUrl(json, allowInsecureHttp);
+    const dl = await fetchImpl(imgUrl, {
+      signal: createTimeoutSignal(downloadTimeoutMs),
+    });
     if (!dl.ok) {
       throw new Error(`DashScope image download HTTP ${dl.status}`);
     }
@@ -118,6 +133,7 @@ export function createDashScopeProvider(options: DashScopeProviderOptions): AiPr
         temperature: 0.3,
         messages: [{ role: 'user', content }],
       }),
+      signal: createTimeoutSignal(timeoutMs),
     });
     if (!res.ok) {
       const txt = await res.text().catch(() => '');

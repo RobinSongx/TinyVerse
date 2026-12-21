@@ -65,7 +65,16 @@ npm run build
 ```html
 <script type="module">
   import { registerTinyVerseElement } from '@tinyverse/elements';
+  import { drinkKit } from '@tinyverse/kit-drink';
+  import { createStreetAddon } from '@tinyverse/engine/addons/street';
   registerTinyVerseElement();
+
+  const el = document.querySelector('tiny-verse');
+  el.addEventListener('tinyverse-ready', () => {
+    const engine = el.getEngine();
+    engine?.registerKit(drinkKit);
+    engine?.useAddon(createStreetAddon());
+  });
 </script>
 
 <tiny-verse
@@ -76,6 +85,8 @@ npm run build
   src="https://example.com/scene.json"
 ></tiny-verse>
 ```
+
+> **Note (v0.1):** The `kit` and `mode` attributes declare metadata and emit `tinyverse-config-change` events; `<tiny-verse>` does not automatically wire kits or addons. Register kits and addons on `el.getEngine()` inside a `tinyverse-ready` listener as shown above (for example, `engine.registerKit(drinkKit)` or `engine.useAddon(createStreetAddon())`).
 
 ### React 19 (`<TinyVerseCanvas />`)
 

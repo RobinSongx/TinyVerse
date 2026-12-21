@@ -628,4 +628,21 @@ describe('@tinyverse/schema v0.2', () => {
     expect(addon.id).toBe('street');
     expect(dirty).toBe('L2');
   });
+
+  it('skips prototype-pollution surface keys (__proto__, constructor, prototype) with warnings', () => {
+    const raw = JSON.parse(
+      '{"surfaces":{"__proto__":{"color":"#ff0000"},"constructor":{"color":"#00ff00"},"prototype":{"color":"#0000ff"},"body":{"color":"#123456"}}}',
+    ) as unknown;
+
+    const result = validateSpec(raw);
+    expect(Object.getPrototypeOf(result.spec.surfaces)).toBe(Object.prototype);
+    expect(Object.prototype.hasOwnProperty.call(result.spec.surfaces, '__proto__')).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(result.spec.surfaces, 'constructor')).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(result.spec.surfaces, 'prototype')).toBe(false);
+    expect(({} as Record<string, unknown>).color).toBeUndefined();
+    expect(result.spec.surfaces.body).toEqual({ color: '#123456' });
+    expect(result.warnings.some((w) => w.includes('surfaces.__proto__'))).toBe(true);
+    expect(result.warnings.some((w) => w.includes('surfaces.constructor'))).toBe(true);
+    expect(result.warnings.some((w) => w.includes('surfaces.prototype'))).toBe(true);
+  });
 });

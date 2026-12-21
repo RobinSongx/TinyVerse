@@ -162,7 +162,18 @@ class FakeHTMLElement {
 
   dispatchEvent(ev: Event): boolean {
     this.events.push({ type: ev.type, detail: (ev as CustomEvent).detail });
+    for (const listener of this.listeners.get(ev.type) ?? []) {
+      listener(ev);
+    }
     return true;
+  }
+
+  private listeners = new Map<string, Array<(ev: Event) => void>>();
+
+  addEventListener(type: string, listener: (ev: Event) => void): void {
+    const existing = this.listeners.get(type) ?? [];
+    existing.push(listener);
+    this.listeners.set(type, existing);
   }
 }
 
@@ -339,6 +350,107 @@ describe('@tinyverse/elements web component', () => {
     expect(fetchMock).toHaveBeenCalledWith('/scenes/b.json', expect.any(Object));
     expect(engineMocks.dispose).not.toHaveBeenCalled();
     expect(engineMocks.start).toHaveBeenCalledTimes(1);
+  });
+
+  it('injects :host block sizing style into the shadow root so <tiny-verse> never collapses inline', async () => {
+    const appended: Array<{ tagName: string; textContent: string; style: Record<string, string> }> = [];
+    const fakeShadowRoot = {
+      appendChild: vi.fn((node: { tagName: string; textContent: string; style: Record<string, string> }) => {
+        appended.push(node);
+        return node;
+      }),
+    };
+    const fakeDocument = {
+      createElement: vi.fn((tag: string) => ({
+        tagName: tag.toUpperCase(),
+        textContent: '',
+        style: {} as Record<string, string>,
+      })),
+    };
+
+    class ShadowFakeElement extends FakeHTMLElement {
+      shadowRoot: typeof fakeShadowRoot | null = null;
+      attachShadow() {
+        this.shadowRoot = fakeShadowRoot;
+        return fakeShadowRoot;
+      }
+    }
+
+    vi.stubGlobal('HTMLElement', ShadowFakeElement);
+    vi.stubGlobal('document', fakeDocument);
+    vi.stubGlobal('customElements', {
+      get: () => undefined,
+      define: vi.fn(),
+    });
+
+    const { TinyVerseElement } = await import('@tinyverse/elements');
+    const el = new TinyVerseElement();
+    el.connectedCallback();
+
+    const styleEl = appended.find((node) => node.tagName === 'STYLE');
+    expect(styleEl).toBeDefined();
+    expect(styleEl?.textContent).toContain(':host');
+    expect(styleEl?.textContent).toContain('display: block');
+    expect(styleEl?.textContent).toContain('width: 100%');
+    expect(styleEl?.textContent).toContain('height: 100%');
+    el.disconnectedCallback();
+  });
+
+  it('does not double-load when a tinyverse-ready listener synchronously calls loadSpec() or changes src', async () => {
+    const spec = makeSampleSpec();
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => spec,
+    }));
+
+    vi.stubGlobal('HTMLElement', FakeHTMLElement);
+    vi.stubGlobal('fetch', fetchMock);
+    vi.stubGlobal('customElements', {
+      get: () => undefined,
+      define: vi.fn(),
+    });
+
+    const { TinyVerseElement } = await import('@tinyverse/elements');
+
+    // Case 1: listener calls el.loadSpec(spec) synchronously on tinyverse-ready (no src)
+    const el1 = new TinyVerseElement() as InstanceType<typeof TinyVerseElement> & FakeHTMLElement;
+    el1.addEventListener('tinyverse-ready', () => {
+      void el1.loadSpec(spec);
+    });
+    el1.connectedCallback();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(engineMocks.loadSpec).toHaveBeenCalledTimes(1);
+    el1.disconnectedCallback();
+
+    // Case 2: listener calls el.loadSpec(spec) synchronously on tinyverse-ready even when src is set
+    engineMocks.loadSpec.mockClear();
+    fetchMock.mockClear();
+    const el2 = new TinyVerseElement() as InstanceType<typeof TinyVerseElement> & FakeHTMLElement;
+    el2.setAttribute('src', '/scenes/default.json');
+    el2.addEventListener('tinyverse-ready', () => {
+      void el2.loadSpec(spec);
+    });
+    el2.connectedCallback();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(engineMocks.loadSpec).toHaveBeenCalledTimes(1);
+    expect(fetchMock).not.toHaveBeenCalled();
+    el2.disconnectedCallback();
+
+    // Case 3: listener synchronously changes src on tinyverse-ready
+    engineMocks.loadSpec.mockClear();
+    fetchMock.mockClear();
+    const el3 = new TinyVerseElement() as InstanceType<typeof TinyVerseElement> & FakeHTMLElement;
+    el3.setAttribute('src', '/scenes/initial.json');
+    el3.addEventListener('tinyverse-ready', () => {
+      el3.setAttribute('src', '/scenes/override.json');
+    });
+    el3.connectedCallback();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith('/scenes/override.json', expect.any(Object));
+    expect(engineMocks.loadSpec).toHaveBeenCalledTimes(1);
+    el3.disconnectedCallback();
   });
 });
 

@@ -151,7 +151,7 @@ export async function runModeAPipeline(input: ModeAInput): Promise<ModeAResult> 
     try {
       const topperPng = await sharp(rawTopper)
         .resize(512, 512, { fit: 'cover', position: 'center' })
-        .png({ compressionLevel: 9, quality: 92 })
+        .png({ compressionLevel: 9 })
         .toBuffer();
       assets.topperUrl = await storage.putObject(id, 'topper.png', topperPng, 'image/png');
     } catch (err) {

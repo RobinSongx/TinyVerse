@@ -14,6 +14,7 @@ import {
   getPresetByKey,
   getStudioPresets,
   isStreetOverviewMode,
+  returnToStreetOverview,
   type StudioKitId,
   type StudioL1Patch,
   type StudioMutableState,
@@ -274,13 +275,18 @@ export function App(): ReactElement {
   );
 
   const handleBackToStreet = useCallback(() => {
-    commitViewMode('street');
-    setHoverInfo(null);
-    commitInStreetCloseup(false);
-    void streetAddon.flyBackToStreet({ autoOrbit: true }).catch((err) => {
+    void returnToStreetOverview({
+      streetAddon,
+      getState: getLiveStudioState,
+      onReturned: () => {
+        commitViewMode('street');
+        setHoverInfo(null);
+        commitInStreetCloseup(false);
+      },
+    }).catch((err) => {
       setErrorMessage(err instanceof Error ? err.message : 'Failed to return to street view.');
     });
-  }, [commitInStreetCloseup, commitViewMode, streetAddon]);
+  }, [commitInStreetCloseup, commitViewMode, getLiveStudioState, streetAddon]);
 
   const applyEnvOrSpecPatch = useCallback(
     (patch: StudioL1Patch) => {

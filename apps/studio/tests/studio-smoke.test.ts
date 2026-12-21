@@ -17,6 +17,7 @@ import {
   getStudioPresets,
   isStreetOverviewMode,
   parseAndValidateSpecJson,
+  returnToStreetOverview,
   type StudioMutableState,
 } from '../src/studioModel';
 
@@ -369,5 +370,59 @@ describe('TinyVerse Studio model helpers', () => {
         }),
       }),
     );
+  });
+
+  it('keeps closeup UI state when flyBackToStreet() returns false during fly-in', async () => {
+    const base = getStudioPresets('drink')[0].spec;
+    const state: StudioMutableState = {
+      viewMode: 'street',
+      inStreetCloseup: true,
+      activeSpec: base,
+      mood: 'day',
+      weather: 'clear',
+      windSpeedKmh: 6,
+    };
+    const onReturned = vi.fn(() => {
+      state.viewMode = 'street';
+      state.inStreetCloseup = false;
+    });
+
+    // Simulate clicking "← Back to Street" during the 0.46s fly-in when parkedStreet is not ready yet
+    const flyInAddon = {
+      flyBackToStreet: vi.fn(async () => false),
+    };
+    const rejected = await returnToStreetOverview({
+      streetAddon: flyInAddon,
+      getState: () => state,
+      onReturned,
+    });
+    expect(rejected).toBe(false);
+    expect(flyInAddon.flyBackToStreet).toHaveBeenCalledWith({ autoOrbit: true });
+    expect(onReturned).not.toHaveBeenCalled();
+    expect(state.inStreetCloseup).toBe(true);
+
+    // Once closeup is active, flyBackToStreet() returns true and transitions UI back to overview
+    const activeCloseupAddon = {
+      flyBackToStreet: vi.fn(async () => true),
+    };
+    const accepted = await returnToStreetOverview({
+      streetAddon: activeCloseupAddon,
+      getState: () => state,
+      onReturned,
+    });
+    expect(accepted).toBe(true);
+    expect(onReturned).toHaveBeenCalledTimes(1);
+    expect(state.inStreetCloseup).toBe(false);
+
+    // If user switched away from street mode while fly-out was in flight, do not clobber UI
+    state.viewMode = 'box';
+    state.inStreetCloseup = true;
+    const staleReturned = await returnToStreetOverview({
+      streetAddon: activeCloseupAddon,
+      getState: () => state,
+      onReturned,
+    });
+    expect(staleReturned).toBe(false);
+    expect(onReturned).toHaveBeenCalledTimes(1);
   });
 });

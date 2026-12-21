@@ -85,6 +85,17 @@ export function ExportModal({
       }),
     [activeKit, embedMode, mood, weather, embedSrc],
   );
+  const setupHint = useMemo(() => {
+    const kitSymbol =
+      activeKit === 'box' ? 'boxKit' : activeKit === 'drink' ? 'drinkKit' : 'customKit';
+    const addonLine =
+      embedMode === 'street'
+        ? '  engine?.useAddon(createStreetAddon());\n'
+        : embedMode === 'editor'
+          ? '  engine?.useAddon(createEditorAddon());\n'
+          : '';
+    return `el.addEventListener('tinyverse-ready', () => {\n  const engine = el.getEngine();\n  engine?.registerKit(${kitSymbol});\n${addonLine}});`;
+  }, [activeKit, embedMode]);
 
   if (!open) return null;
 
@@ -297,9 +308,11 @@ export function ExportModal({
             </div>
           </div>
           <pre className="code-block">{snippet}</pre>
+          <pre className="code-block">{setupHint}</pre>
           <div className="export-row">
             <span style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
-              Attributes are safely escaped for HTML embedding.
+              In v0.1, kit and mode declare metadata/events — register kits &amp; addons on
+              tinyverse-ready. Attributes are HTML-escaped.
             </span>
             <button type="button" className="btn btn-sm" onClick={() => void handleCopySnippet()}>
               {copied ? 'Copied!' : 'Copy Snippet'}

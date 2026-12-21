@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import sharp from 'sharp';
@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { validateSpec, type TinySceneSpec } from '@tinyverse/schema';
 import {
   buildStickerSheetPng,
+  buildWrapPng,
   createAiProviderRouter,
   createDashScopeProvider,
   createGeminiProvider,
@@ -669,5 +670,146 @@ describe('@tinyverse/ai pipeline', () => {
     });
     await runModeBPreview({ imageBuffer: tinyPng, spec, provider: oai, negativePrompt });
     expect(oaiPrompt).toContain(negativePrompt);
+  });
+
+  it('encodes wrap and Mode A topper PNGs as truecolor (colorType 2 or 6), never indexed colorType 3', async () => {
+    const gradientSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="256" height="128">
+      <defs>
+        <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="#3c6e47"/>
+          <stop offset="50%" stop-color="#e8d5b7"/>
+          <stop offset="100%" stop-color="#b85d43"/>
+        </linearGradient>
+      </defs>
+      <rect width="256" height="128" fill="url(#g)"/>
+      <circle cx="128" cy="64" r="28" fill="#1f1a17"/>
+    </svg>`;
+    const inputPng = await sharp(Buffer.from(gradientSvg)).png().toBuffer();
+
+    const wrapPng = await buildWrapPng(inputPng, { width: 256, height: 128, featherPx: 16 });
+    expect(wrapPng.subarray(0, 8).equals(PNG_MAGIC)).toBe(true);
+    // PNG IHDR color type sits at byte offset 25 (8 magic + 4 len + 4 "IHDR" + 4 w + 4 h + 1 bitDepth)
+    const wrapColorType = wrapPng[25];
+    expect([2, 6]).toContain(wrapColorType);
+
+    const mock = createMockProvider();
+    const outDir = makeTempDir();
+    const modeAResult = await runModeAPipeline({
+      photoBuffer: await makeSamplePhoto(100, 140, 120),
+      outputDir: outDir,
+      publicBaseUrl: '/assets',
+      generateTopperTexture: true,
+      provider: {
+        ...mock,
+        generateTopperTexture: async () => inputPng,
+      },
+    });
+    expect(modeAResult.assets.topperUrl).toMatch(/topper\.png$/);
+    const topperBytes = await sharp(join(outDir, modeAResult.id, 'topper.png')).metadata();
+    expect(topperBytes.format).toBe('png');
+    const rawTopperPng = readFileSync(join(outDir, modeAResult.id, 'topper.png'));
+    expect([2, 6]).toContain(rawTopperPng[25]);
+  });
+
+  it('rejects cleartext http:// image URLs by default and passes AbortSignal timeouts on upstream fetches', async () => {
+    const tinyPng = await sharp({
+      create: { width: 8, height: 8, channels: 4, background: { r: 100, g: 150, b: 200, alpha: 1 } },
+    })
+      .png()
+      .toBuffer();
+    const photo = await makeSamplePhoto();
+
+    // DashScope rejects http:// download URL by default and passes AbortSignal on API + download calls
+    const dashSignals: Array<AbortSignal | undefined | null> = [];
+    const dashInsecure = createDashScopeProvider({
+      apiKey: 'ds-key',
+      fetchImpl: vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+        dashSignals.push(init?.signal);
+        return new Response(
+          JSON.stringify({
+            output: { choices: [{ message: { content: [{ image: 'http://insecure.example/wrap.png' }] } }] },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }) as unknown as typeof fetch,
+    });
+    const plan = await createMockProvider().analyzePhoto(photo);
+    await expect(dashInsecure.generateSurfaceWrap(plan)).rejects.toThrow(/https/i);
+    expect(dashSignals.length).toBeGreaterThan(0);
+    expect(dashSignals[0]).toBeInstanceOf(AbortSignal);
+
+    // DashScope allows http:// only when allowInsecureHttp is explicitly true, and passes AbortSignal to download
+    const dashDevSignals: Array<AbortSignal | undefined | null> = [];
+    const dashLocal = createDashScopeProvider({
+      apiKey: 'ds-key',
+      allowInsecureHttp: true,
+      fetchImpl: vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+        dashDevSignals.push(init?.signal);
+        if (String(url).startsWith('http://127.0.0.1')) {
+          return new Response(new Uint8Array(tinyPng), { status: 200 });
+        }
+        return new Response(
+          JSON.stringify({
+            output: { choices: [{ message: { content: [{ image: 'http://127.0.0.1:9999/wrap.png' }] } }] },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }) as unknown as typeof fetch,
+    });
+    expect((await dashLocal.generateSurfaceWrap(plan)).equals(tinyPng)).toBe(true);
+    expect(dashDevSignals).toHaveLength(2);
+    expect(dashDevSignals.every((s) => s instanceof AbortSignal)).toBe(true);
+
+    // OpenAI rejects http:// download URL by default and passes AbortSignal on API + download calls
+    const oaiSignals: Array<AbortSignal | undefined | null> = [];
+    const oaiInsecure = createOpenAiProvider({
+      apiKey: 'oa-key',
+      fetchImpl: vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+        oaiSignals.push(init?.signal);
+        return new Response(
+          JSON.stringify({ data: [{ url: 'http://insecure.example/wrap.png' }] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }) as unknown as typeof fetch,
+    });
+    await expect(oaiInsecure.generateSurfaceWrap(plan)).rejects.toThrow(/https/i);
+    expect(oaiSignals[0]).toBeInstanceOf(AbortSignal);
+
+    const oaiDevSignals: Array<AbortSignal | undefined | null> = [];
+    const oaiLocal = createOpenAiProvider({
+      apiKey: 'oa-key',
+      allowInsecureHttp: true,
+      fetchImpl: vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+        oaiDevSignals.push(init?.signal);
+        if (String(url).startsWith('http://127.0.0.1')) {
+          return new Response(new Uint8Array(tinyPng), { status: 200 });
+        }
+        return new Response(
+          JSON.stringify({ data: [{ url: 'http://127.0.0.1:9999/wrap.png' }] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }) as unknown as typeof fetch,
+    });
+    expect((await oaiLocal.generateSurfaceWrap(plan)).equals(tinyPng)).toBe(true);
+    expect(oaiDevSignals).toHaveLength(2);
+    expect(oaiDevSignals.every((s) => s instanceof AbortSignal)).toBe(true);
+
+    // Gemini passes AbortSignal on API calls
+    const gemSignals: Array<AbortSignal | undefined | null> = [];
+    const gem = createGeminiProvider({
+      apiKey: 'gm-key',
+      fetchImpl: vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+        gemSignals.push(init?.signal);
+        return new Response(
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: JSON.stringify({ title: 'GEM' }) }] } }],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }) as unknown as typeof fetch,
+    });
+    await gem.analyzePhoto(photo);
+    expect(gemSignals).toHaveLength(1);
+    expect(gemSignals[0]).toBeInstanceOf(AbortSignal);
   });
 });

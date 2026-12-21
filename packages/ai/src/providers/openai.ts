@@ -15,6 +15,12 @@ import type {
   PhotoRenderRequest,
   PhotoRenderResult,
 } from '../types';
+import {
+  DEFAULT_API_TIMEOUT_MS,
+  DEFAULT_DOWNLOAD_TIMEOUT_MS,
+  assertAllowedImageUrl,
+  createTimeoutSignal,
+} from './http';
 
 export interface OpenAiProviderOptions {
   apiKey: string;
@@ -22,6 +28,9 @@ export interface OpenAiProviderOptions {
   vlmModel?: string;
   imageModel?: string;
   fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+  downloadTimeoutMs?: number;
+  allowInsecureHttp?: boolean;
 }
 
 export function createOpenAiProvider(options: OpenAiProviderOptions): AiProvider {
@@ -31,6 +40,9 @@ export function createOpenAiProvider(options: OpenAiProviderOptions): AiProvider
     vlmModel = 'gpt-4o-mini',
     imageModel = 'gpt-image-1',
     fetchImpl = fetch,
+    timeoutMs = DEFAULT_API_TIMEOUT_MS,
+    downloadTimeoutMs = DEFAULT_DOWNLOAD_TIMEOUT_MS,
+    allowInsecureHttp = false,
   } = options;
 
   if (!apiKey) {
@@ -46,8 +58,11 @@ export function createOpenAiProvider(options: OpenAiProviderOptions): AiProvider
         if (typeof first.b64_json === 'string' && first.b64_json.length > 0) {
           return Buffer.from(first.b64_json, 'base64');
         }
-        if (typeof first.url === 'string' && first.url.startsWith('http')) {
-          const dl = await fetchImpl(first.url);
+        if (typeof first.url === 'string' && first.url.trim().length > 0) {
+          const safeUrl = assertAllowedImageUrl(first.url.trim(), 'OpenAI', allowInsecureHttp);
+          const dl = await fetchImpl(safeUrl, {
+            signal: createTimeoutSignal(downloadTimeoutMs),
+          });
           if (!dl.ok) throw new Error(`OpenAI image download HTTP ${dl.status}`);
           return Buffer.from(await dl.arrayBuffer());
         }
@@ -64,6 +79,7 @@ export function createOpenAiProvider(options: OpenAiProviderOptions): AiProvider
         Authorization: `Bearer ${apiKey}`,
       },
       body: JSON.stringify({ model: imageModel, prompt, size, n: 1 }),
+      signal: createTimeoutSignal(timeoutMs),
     });
     if (!res.ok) {
       const txt = await res.text().catch(() => '');
@@ -88,6 +104,7 @@ export function createOpenAiProvider(options: OpenAiProviderOptions): AiProvider
         temperature: 0.3,
         messages: [{ role: 'user', content }],
       }),
+      signal: createTimeoutSignal(timeoutMs),
     });
     if (!res.ok) {
       const txt = await res.text().catch(() => '');
@@ -161,6 +178,7 @@ export function createOpenAiProvider(options: OpenAiProviderOptions): AiProvider
         method: 'POST',
         headers: { Authorization: `Bearer ${apiKey}` },
         body: form,
+        signal: createTimeoutSignal(timeoutMs),
       });
       if (!res.ok) {
         const txt = await res.text().catch(() => '');

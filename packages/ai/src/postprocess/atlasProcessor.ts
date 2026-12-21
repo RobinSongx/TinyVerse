@@ -670,6 +670,6 @@ export async function buildWrapPng(
 
   const feathered = featherCylindricalSeam(canvas, width, height, featherPx);
   return sharp(Buffer.from(feathered), { raw: { width, height, channels: 4 } })
-    .png({ compressionLevel: 9, quality: 92 })
+    .png({ compressionLevel: 9 })
     .toBuffer();
 }

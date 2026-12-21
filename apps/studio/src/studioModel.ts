@@ -83,6 +83,10 @@ export interface StudioStreetGridTarget {
   setGridSpecs(specs: TinySceneSpec[], options?: { autoOrbit?: boolean }): Promise<void>;
 }
 
+export interface StudioBackToStreetTarget {
+  flyBackToStreet(options?: { autoOrbit?: boolean }): Promise<boolean>;
+}
+
 export function isStreetOverviewMode(viewMode: StudioViewMode, inStreetCloseup: boolean): boolean {
   return viewMode === 'street' && !inStreetCloseup;
 }
@@ -287,6 +291,23 @@ export async function dispatchEngineReady(params: {
 
   await params.instance.loadSpec(initial.activeSpec);
   return 'single';
+}
+
+/**
+ * Invokes `streetAddon.flyBackToStreet()` and only transitions Studio UI back to street overview
+ * when the engine actually started and completed the return transition (preventing desync if
+ * clicked during the 0.46s fly-in before `parkedStreet` exists).
+ */
+export async function returnToStreetOverview(params: {
+  streetAddon: StudioBackToStreetTarget;
+  getState?: () => Readonly<StudioMutableState>;
+  onReturned: () => void;
+}): Promise<boolean> {
+  const returned = await params.streetAddon.flyBackToStreet({ autoOrbit: true });
+  if (!returned) return false;
+  if (params.getState && params.getState().viewMode !== 'street') return false;
+  params.onReturned();
+  return true;
 }
 
 export function formatSpecJson(spec: TinySceneSpec): string {
