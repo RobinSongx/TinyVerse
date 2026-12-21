@@ -349,20 +349,62 @@ describe('materials facade and buildContainer', () => {
     }
     expect(minCornerDist).toBeGreaterThan(dims.bevelRadius * 0.15);
 
-    // Verify no side-wall triangle spans backward across the UV seam (|du| <= 0.5)
+    // Verify no side-wall or bevel triangle spans backward across the UV seam (|du| <= 0.5),
+    // and that upper bevel shoulder triangles (group 1 / sideMat) keep continuous perimeter wrap
+    // UVs (v = y / height, continuous u) instead of falling back to planar top-down cap UVs.
     const uv = boxMesh.geometry.getAttribute('uv');
     const norm = boxMesh.geometry.getAttribute('normal');
+    const isInGroup = (vertexIdx: number, matIndex: number): boolean =>
+      boxMesh.geometry.groups.some(
+        (g) => g.materialIndex === matIndex && vertexIdx >= g.start && vertexIdx < g.start + g.count,
+      );
+
     let frontLeftU = 1;
     let frontRightU = 0;
+    let upperBevelShoulderTris = 0;
+    let flatTopCapTris = 0;
+    let bevelFrontLeftU = 1;
+    let bevelFrontRightU = 0;
     for (let i = 0; i + 2 < pos.count; i += 3) {
-      const ny = (norm.getY(i) + norm.getY(i + 1) + norm.getY(i + 2)) / 3;
-      if (Math.abs(ny) < 0.3) {
+      const avgNy = (norm.getY(i) + norm.getY(i + 1) + norm.getY(i + 2)) / 3;
+      const onSideGroup = isInGroup(i, 1);
+      const onCapGroup = isInGroup(i, 0);
+
+      if (onSideGroup) {
         const u0 = uv.getX(i);
         const u1 = uv.getX(i + 1);
         const u2 = uv.getX(i + 2);
         const span = Math.max(u0, u1, u2) - Math.min(u0, u1, u2);
         expect(span).toBeLessThanOrEqual(0.5);
+
+        const avgY = (pos.getY(i) + pos.getY(i + 1) + pos.getY(i + 2)) / 3;
+        if (avgNy > 0.86 && avgY > dims.height - dims.bevelRadius * 0.5) {
+          upperBevelShoulderTris += 1;
+          for (let k = 0; k < 3; k++) {
+            const idx = i + k;
+            const expectedV = Math.min(1, Math.max(0, pos.getY(idx) / dims.height));
+            expect(uv.getY(idx), `upper bevel v[${idx}]`).toBeCloseTo(expectedV, 4);
+            if (pos.getZ(idx) > dims.depth * 0.35 && pos.getX(idx) < -dims.width * 0.15) {
+              bevelFrontLeftU = Math.min(bevelFrontLeftU, uv.getX(idx));
+            }
+            if (pos.getZ(idx) > dims.depth * 0.35 && pos.getX(idx) > dims.width * 0.15) {
+              bevelFrontRightU = Math.max(bevelFrontRightU, uv.getX(idx));
+            }
+          }
+        }
       }
+
+      if (onCapGroup && avgNy > 0.99) {
+        flatTopCapTris += 1;
+        for (let k = 0; k < 3; k++) {
+          const idx = i + k;
+          const expectedU = (pos.getX(idx) + dims.width * 0.5) / dims.width;
+          const expectedV = 1 - (pos.getZ(idx) + dims.depth * 0.5) / dims.depth;
+          expect(uv.getX(idx), `cap u[${idx}]`).toBeCloseTo(expectedU, 4);
+          expect(uv.getY(idx), `cap v[${idx}]`).toBeCloseTo(expectedV, 4);
+        }
+      }
+
       for (let k = 0; k < 3; k++) {
         const idx = i + k;
         if (pos.getZ(idx) > dims.depth * 0.48 && Math.abs(norm.getZ(idx)) > 0.8) {
@@ -372,6 +414,46 @@ describe('materials facade and buildContainer', () => {
       }
     }
     expect(frontRightU).toBeGreaterThan(frontLeftU);
+    expect(upperBevelShoulderTris).toBeGreaterThan(0);
+    expect(flatTopCapTris).toBeGreaterThan(0);
+    expect(bevelFrontRightU).toBeGreaterThan(bevelFrontLeftU);
+
+    // Verify container_lid_crease matches the rounded outer contour (no sharp corner tabs)
+    const innerW = dims.width - 2 * dims.bevelRadius;
+    const innerD = dims.depth - 2 * dims.bevelRadius;
+    const innerCornerR = Math.min(dims.bevelRadius * 0.85, innerW * 0.24, innerD * 0.24);
+    const outerCornerR = innerCornerR + dims.bevelRadius;
+    const creaseHalfW = dims.width * 0.5 + 0.001;
+    const creaseHalfD = dims.depth * 0.5 + 0.001;
+    const creaseCornerR = outerCornerR + 0.001;
+
+    const assertCreaseFlushWithRoundedSilhouette = (containerGroup: THREE.Group, label: string) => {
+      const crease = containerGroup.getObjectByName('container_lid_crease') as THREE.Mesh;
+      expect(crease, `${label} missing container_lid_crease`).toBeDefined();
+      assertValidGeometry(crease.geometry, `${label} container_lid_crease`);
+      const cPos = crease.geometry.getAttribute('position');
+      let cornerArcVerts = 0;
+      for (let i = 0; i < cPos.count; i++) {
+        const ax = Math.abs(cPos.getX(i));
+        const az = Math.abs(cPos.getZ(i));
+        expect(ax, `${label} crease x[${i}]`).toBeLessThanOrEqual(creaseHalfW + 1e-4);
+        expect(az, `${label} crease z[${i}]`).toBeLessThanOrEqual(creaseHalfD + 1e-4);
+        const qx = ax - (creaseHalfW - creaseCornerR);
+        const qz = az - (creaseHalfD - creaseCornerR);
+        if (qx > 0 && qz > 0) {
+          const dist = Math.hypot(qx, qz);
+          expect(dist, `${label} crease corner[${i}] protrudes`).toBeLessThanOrEqual(
+            creaseCornerR + 1e-4,
+          );
+          if (qx > 1e-3 && qz > 1e-3 && Math.abs(dist - creaseCornerR) < 1e-3) {
+            cornerArcVerts += 1;
+          }
+        }
+      }
+      expect(cornerArcVerts, `${label} crease should trace rounded corners`).toBeGreaterThan(0);
+    };
+
+    assertCreaseFlushWithRoundedSilhouette(group, 'flat');
 
     // Optional lidStyle variants & windowFront remain strictly inside PLINTH_SIZE
     for (const lidStyle of ['tuck_flap', 'ribbon'] as const) {
@@ -382,6 +464,7 @@ describe('materials facade and buildContainer', () => {
         windowFront: true,
       });
       const built = buildContainer(variantSpec, {}, { uniforms, outlineMat });
+      assertCreaseFlushWithRoundedSilhouette(built.group, lidStyle);
       built.group.updateMatrixWorld(true);
       const vBox = new THREE.Box3().setFromObject(built.group);
       expect(vBox.min.x).toBeGreaterThan(-PLINTH_SIZE * 0.5);

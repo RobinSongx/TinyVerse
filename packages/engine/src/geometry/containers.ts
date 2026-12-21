@@ -113,15 +113,34 @@ function sanitizeNormals(geo: THREE.BufferGeometry): void {
   norm.needsUpdate = true;
 }
 
+function getRoundedBoxCornerRadii(
+  width: number,
+  depth: number,
+  bevel: number,
+): { innerCornerR: number; outerCornerR: number } {
+  if (bevel > 0) {
+    const innerW = Math.max(0.004, width - 2 * bevel);
+    const innerD = Math.max(0.004, depth - 2 * bevel);
+    const rawInnerR = Math.max(0.002, Math.min(bevel * 0.85, innerW * 0.45, innerD * 0.45));
+    const innerCornerR = Math.max(0.001, Math.min(rawInnerR, innerW * 0.24, innerD * 0.24));
+    return { innerCornerR, outerCornerR: innerCornerR + bevel };
+  }
+  const outerCornerR = Math.max(
+    0.001,
+    Math.min(Math.min(width, depth) * 0.08, width * 0.24, depth * 0.24),
+  );
+  return { innerCornerR: outerCornerR, outerCornerR };
+}
+
 function createBeveledRoundedBoxGeometry(spec: RoundedBoxContainerSpec): THREE.BufferGeometry {
   const { width, depth, height, bevelRadius } = spec;
   const bevel = Math.max(0, Math.min(bevelRadius, width * 0.2, depth * 0.2, height * 0.2));
+  const { innerCornerR, outerCornerR } = getRoundedBoxCornerRadii(width, depth, bevel);
 
   let geo: THREE.BufferGeometry;
   if (bevel > 0) {
     const innerW = Math.max(0.004, width - 2 * bevel);
     const innerD = Math.max(0.004, depth - 2 * bevel);
-    const innerCornerR = Math.max(0.002, Math.min(bevel * 0.85, innerW * 0.45, innerD * 0.45));
     const extrudeDepth = Math.max(0.004, height - 2 * bevel);
     const shape = createRoundedRectShape(innerW, innerD, innerCornerR);
     geo = new THREE.ExtrudeGeometry(shape, {
@@ -136,7 +155,7 @@ function createBeveledRoundedBoxGeometry(spec: RoundedBoxContainerSpec): THREE.B
     geo.rotateX(-Math.PI / 2);
     geo.translate(0, bevel, 0);
   } else {
-    const shape = createRoundedRectShape(width, depth, Math.min(width, depth) * 0.08);
+    const shape = createRoundedRectShape(width, depth, outerCornerR);
     geo = new THREE.ExtrudeGeometry(shape, {
       depth: height,
       steps: 1,
@@ -151,7 +170,6 @@ function createBeveledRoundedBoxGeometry(spec: RoundedBoxContainerSpec): THREE.B
   // Recompute clean non-stretched UVs: planar [0,1] on flat caps (group 0),
   // seam-unwrapped perimeter wrap around the vertical walls and bevel bands (group 1).
   const pos = geo.getAttribute('position');
-  const norm = geo.getAttribute('normal');
   const uvs = new Float32Array(pos.count * 2);
 
   const capRanges: Array<[number, number]> = [];
@@ -168,9 +186,7 @@ function createBeveledRoundedBoxGeometry(spec: RoundedBoxContainerSpec): THREE.B
   };
 
   for (let i = 0; i + 2 < pos.count; i += 3) {
-    const avgAbsNy =
-      (Math.abs(norm.getY(i)) + Math.abs(norm.getY(i + 1)) + Math.abs(norm.getY(i + 2))) / 3;
-    const isCap = isCapVertex(i) || avgAbsNy > 0.86;
+    const isCap = isCapVertex(i);
 
     if (isCap) {
       for (let k = 0; k < 3; k++) {
@@ -221,7 +237,16 @@ function buildRoundedBoxDecorations(
   const accentColor = sceneSpec.palette.accent;
 
   if (lidStyle === 'flat' || lidStyle === 'tuck_flap' || lidStyle === 'ribbon') {
-    const creaseGeo = new THREE.BoxGeometry(width + 0.002, 0.006, depth + 0.002);
+    const { outerCornerR } = getRoundedBoxCornerRadii(width, depth, bevel);
+    const creaseShape = createRoundedRectShape(width + 0.002, depth + 0.002, outerCornerR + 0.001);
+    const creaseGeo = new THREE.ExtrudeGeometry(creaseShape, {
+      depth: 0.006,
+      steps: 1,
+      curveSegments: 8,
+      bevelEnabled: false,
+    });
+    creaseGeo.rotateX(-Math.PI / 2);
+    creaseGeo.translate(0, -0.003, 0);
     const creaseMat = createManagedMaterial({
       kind: 'toon',
       color: sceneSpec.palette.ink,
