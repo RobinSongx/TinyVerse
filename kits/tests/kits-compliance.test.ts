@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as THREE from 'three/webgpu';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   bakeStaticSubtree,
   buildContainer,
@@ -383,6 +383,24 @@ describe('Official reference kits compliance (@tinyverse/kit-drink & @tinyverse/
       }
     });
     expect(slideRailCount).toBeGreaterThanOrEqual(2);
+
+    // Regression: DRINK_PARTS must never dispose the shared caller-owned ctx.outlineMat during local baking
+    const partHarness = makeBuildContext(annexPreset);
+    const disposeSpy = vi.spyOn(partHarness.ctx.outlineMat, 'dispose');
+    for (const partId of ['potted_plant', 'bush_cluster', 'cafe_table'] as const) {
+      const factory = drinkKit.parts?.[partId];
+      expect(factory, `missing DRINK_PARTS.${partId}`).toBeTypeOf('function');
+      factory!(
+        {
+          id: `test_${partId}`,
+          kind: 'procedural_3d',
+          anchor: { mode: 'slot', slotId: 'corner_left' },
+          source: { partId },
+        },
+        partHarness.ctx,
+      );
+    }
+    expect(disposeSpy).not.toHaveBeenCalled();
 
     // Both kits register cleanly into EngineRegistries and resolve slots for every preset
     const registries = createEngineRegistries();

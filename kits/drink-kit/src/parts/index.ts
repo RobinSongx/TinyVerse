@@ -12,6 +12,7 @@ import {
   attachOutline,
   bakeStaticSubtree,
   createManagedMaterial,
+  createSharedOutlineMaterial,
   type ContainerMetrics,
   type EngineBuildContext,
   type EnginePartFactory,
@@ -874,21 +875,32 @@ export function makeRearEasterEgg(
 // Reusable procedural_3d Part Factories
 // ---------------------------------------------------------------------------
 
+function makePartOutlineMaterial(ctx: EngineBuildContext): THREE.Material {
+  const inkHex =
+    ctx.palette?.ink ??
+    (ctx.outlineMat.userData?.outlineSpec as { inkHex?: string } | undefined)?.inkHex ??
+    '#1F1A17';
+  return createSharedOutlineMaterial(inkHex, ctx.uniforms);
+}
+
 export const DRINK_PARTS: Record<string, EnginePartFactory> = {
   potted_plant: (attachment: AttachmentSpec, ctx: EngineBuildContext) => {
-    const plant = makePottedPlant(attachment.transform?.scale ?? 1.0, ctx, ctx.outlineMat);
+    const partOutline = makePartOutlineMaterial(ctx);
+    const plant = makePottedPlant(attachment.transform?.scale ?? 1.0, ctx, partOutline);
     plant.name = `part_${attachment.id}`;
     bakeStaticSubtree(plant, new Set(), { uniforms: ctx.uniforms });
     return plant;
   },
   bush_cluster: (attachment: AttachmentSpec, ctx: EngineBuildContext) => {
-    const bush = makeBushCluster(attachment.transform?.scale ?? 1.0, '#72B84A', ctx, ctx.outlineMat, '#FFFDF8');
+    const partOutline = makePartOutlineMaterial(ctx);
+    const bush = makeBushCluster(attachment.transform?.scale ?? 1.0, '#72B84A', ctx, partOutline, '#FFFDF8');
     bush.name = `part_${attachment.id}`;
     bakeStaticSubtree(bush, new Set(), { uniforms: ctx.uniforms });
     return bush;
   },
   cafe_table: (attachment: AttachmentSpec, ctx: EngineBuildContext) => {
-    const table = makeCafeTableSet(ctx, ctx.outlineMat);
+    const partOutline = makePartOutlineMaterial(ctx);
+    const table = makeCafeTableSet(ctx, partOutline);
     table.scale.setScalar(attachment.transform?.scale ?? 1.0);
     table.name = `part_${attachment.id}`;
     bakeStaticSubtree(table, new Set(), { uniforms: ctx.uniforms });
