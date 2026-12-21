@@ -33,6 +33,7 @@ export {
   type GeometryBuildContext,
   type ResolvedSurfaceMaps,
 } from './geometry/containers';
+export { buildPlinth, type PlinthBuildOptions } from './geometry/plinth';
 export { extractGlbSlots, type GlbSlotExtraction } from './geometry/glbSlots';
 export {
   bakeStaticSubtree,
@@ -40,3 +41,55 @@ export {
   type StaticBatchOptions,
   type StaticBatchResult,
 } from './geometry/staticBatcher';
+
+export {
+  BASE_FRUSTUM_HALF,
+  DEFAULT_MAX_BUFFER_PIXELS,
+  LoadGeneration,
+  MAX_DT_SECONDS,
+  MIN_HORIZONTAL_RATIO,
+  clampDeltaTime,
+  classifySpecDiff,
+  computeEffectivePixelRatio,
+  computeGridFrustumHalf,
+  computeOrthoFrustum,
+  computeSpringPop,
+  deepEqual,
+  diffAttachments,
+  easeInOutCubic,
+  toSchemaDirtyLevel,
+  withSnapshotState,
+  type AttachmentDiff,
+  type ReconcileDirtyLevel,
+} from './reconciler';
+
+export {
+  createEngineRegistries,
+  type AnyStylePlugin,
+  type EngineBuildContext,
+  type EngineCategoryKit,
+  type EngineContainerFactory,
+  type EngineLayoutFactory,
+  type EnginePartFactory,
+  type EngineRegistries,
+  type EngineTopperFactory,
+} from './registries';
+
+export {
+  createSignboardCanvasSurface,
+  createTinyVerseEngine,
+  disposeObjectTree,
+  orientBillboardsToward,
+  type CameraControlsBridge,
+  type EngineAddonHost,
+  type EngineEventMap,
+  type EngineStats,
+  type EngineViewState,
+  type MountSpecOptions,
+  type MountedAttachmentRecord,
+  type MountedSceneRecord,
+  type RendererLike,
+  type SignboardCanvasOptions,
+  type TinyVerseEngine,
+  type TinyVerseEngineOptions,
+} from './TinyVerseEngine';
