@@ -9,10 +9,14 @@ import {
   STUDIO_KIT_LIST,
   applyL1Patch,
   buildStreetGridSpecs,
+  commitStudioPatch,
+  dispatchEngineReady,
   getPresetByKey,
   getStudioPresets,
+  isStreetOverviewMode,
   type StudioKitId,
   type StudioL1Patch,
+  type StudioMutableState,
   type StudioViewMode,
 } from './studioModel';
 
@@ -55,29 +59,77 @@ export function App(): ReactElement {
   const engineRef = useRef<TinyVerseEngine | null>(null);
   const activeSpecRef = useRef(activeSpec);
   const moodRef = useRef(mood);
+  const weatherRef = useRef(weather);
+  const windSpeedKmhRef = useRef(windSpeedKmh);
 
-  viewModeRef.current = viewMode;
-  inStreetCloseupRef.current = inStreetCloseup;
   engineRef.current = engine;
-  activeSpecRef.current = activeSpec;
-  moodRef.current = mood;
+
+  const commitViewMode = useCallback((nextMode: StudioViewMode) => {
+    viewModeRef.current = nextMode;
+    setViewMode(nextMode);
+  }, []);
+
+  const commitInStreetCloseup = useCallback((next: boolean) => {
+    inStreetCloseupRef.current = next;
+    setInStreetCloseup(next);
+  }, []);
+
+  const commitActiveSpec = useCallback((nextSpec: TinySceneSpec) => {
+    activeSpecRef.current = nextSpec;
+    setActiveSpec(nextSpec);
+  }, []);
+
+  const commitMood = useCallback((nextMood: MoodId) => {
+    moodRef.current = nextMood;
+    setMood(nextMood);
+  }, []);
+
+  const commitWeather = useCallback((nextWeather: WeatherId) => {
+    weatherRef.current = nextWeather;
+    setWeather(nextWeather);
+  }, []);
+
+  const commitWindSpeed = useCallback((nextWind: number) => {
+    windSpeedKmhRef.current = nextWind;
+    setWindSpeedKmh(nextWind);
+  }, []);
+
+  const getLiveStudioState = useCallback(
+    (): StudioMutableState => ({
+      viewMode: viewModeRef.current,
+      inStreetCloseup: inStreetCloseupRef.current,
+      activeSpec: activeSpecRef.current,
+      mood: moodRef.current,
+      weather: weatherRef.current,
+      windSpeedKmh: windSpeedKmhRef.current,
+    }),
+    [],
+  );
 
   const visiblePresets = useMemo(
     () => (viewMode === 'street' ? [] : getStudioPresets(viewMode)),
     [viewMode],
   );
 
-  const inStreetOverview = viewMode === 'street' && !inStreetCloseup;
+  const inStreetOverview = isStreetOverviewMode(viewMode, inStreetCloseup);
 
-  const handleEngineReady = useCallback((instance: TinyVerseEngine, resolved: BackendKind) => {
-    engineRef.current = instance;
-    setEngine(instance);
-    setBackend(resolved);
-    setErrorMessage(null);
-    void instance.loadSpec(activeSpecRef.current).catch((err) => {
-      setErrorMessage(err instanceof Error ? err.message : 'Failed to load initial scene.');
-    });
-  }, []);
+  const handleEngineReady = useCallback(
+    (instance: TinyVerseEngine, resolved: BackendKind) => {
+      engineRef.current = instance;
+      setEngine(instance);
+      setBackend(resolved);
+      setErrorMessage(null);
+      void dispatchEngineReady({
+        instance,
+        streetAddon,
+        streetSpecs,
+        getState: getLiveStudioState,
+      }).catch((err) => {
+        setErrorMessage(err instanceof Error ? err.message : 'Failed to load initial scene.');
+      });
+    },
+    [getLiveStudioState, streetAddon, streetSpecs],
+  );
 
   const handleEngineError = useCallback((err: unknown) => {
     setErrorMessage(err instanceof Error ? err.message : String(err));
@@ -97,15 +149,16 @@ export function App(): ReactElement {
         setHoverInfo((prev) => (prev ? { ...prev, x, y } : null));
       }),
       engine.on('clickScene', (specId) => {
-        if (viewModeRef.current !== 'street' || inStreetCloseupRef.current) return;
+        if (!isStreetOverviewMode(viewModeRef.current, inStreetCloseupRef.current)) return;
         const matched = streetSpecs.find((s) => s.id === specId);
         if (!matched) return;
         // Preserve the live street mood while syncing the clicked plot's weather and wind.
         const synced = applyL1Patch(matched, { mood: moodRef.current }).spec;
-        setActiveSpec(synced);
-        setWeather(synced.environment.weather ?? 'clear');
-        setWindSpeedKmh(synced.environment.windSpeedKmh ?? 0);
-        setInStreetCloseup(true);
+        commitViewMode('street');
+        commitActiveSpec(synced);
+        commitWeather(synced.environment.weather ?? 'clear');
+        commitWindSpeed(synced.environment.windSpeedKmh ?? 0);
+        commitInStreetCloseup(true);
         setHoverInfo(null);
         void streetAddon.flyToSpecFromGrid(matched).catch((err) => {
           setErrorMessage(err instanceof Error ? err.message : 'Failed to fly into plot.');
@@ -126,7 +179,16 @@ export function App(): ReactElement {
     return () => {
       for (const unsub of unsubs) unsub();
     };
-  }, [engine, streetAddon, streetSpecs]);
+  }, [
+    commitActiveSpec,
+    commitInStreetCloseup,
+    commitViewMode,
+    commitWeather,
+    commitWindSpeed,
+    engine,
+    streetAddon,
+    streetSpecs,
+  ]);
 
   // Lightweight FPS + draw-call sampling loop (updates UI at ~2 Hz).
   useEffect(() => {
@@ -156,15 +218,16 @@ export function App(): ReactElement {
     async (presetKey: string) => {
       const entry = getPresetByKey(presetKey);
       if (!entry) return;
+      commitViewMode(entry.kitId);
       setSelectedPresetKey(entry.key);
-      setActiveSpec(entry.spec);
-      setMood(entry.spec.environment.mood);
-      setWeather(entry.spec.environment.weather ?? 'clear');
-      setWindSpeedKmh(entry.spec.environment.windSpeedKmh ?? 0);
+      commitActiveSpec(entry.spec);
+      commitMood(entry.spec.environment.mood);
+      commitWeather(entry.spec.environment.weather ?? 'clear');
+      commitWindSpeed(entry.spec.environment.windSpeedKmh ?? 0);
       setWarnings([]);
       setErrorMessage(null);
       setHoverInfo(null);
-      setInStreetCloseup(false);
+      commitInStreetCloseup(false);
 
       const inst = engineRef.current;
       if (!inst) return;
@@ -174,16 +237,23 @@ export function App(): ReactElement {
         setErrorMessage(err instanceof Error ? err.message : 'Failed to load preset.');
       }
     },
-    [],
+    [
+      commitActiveSpec,
+      commitInStreetCloseup,
+      commitMood,
+      commitViewMode,
+      commitWeather,
+      commitWindSpeed,
+    ],
   );
 
   const handleModeSwitch = useCallback(
     (nextMode: StudioViewMode) => {
-      setViewMode(nextMode);
+      commitViewMode(nextMode);
       setHoverInfo(null);
       setErrorMessage(null);
       setWarnings([]);
-      setInStreetCloseup(false);
+      commitInStreetCloseup(false);
 
       if (nextMode === 'street') {
         const inst = engineRef.current;
@@ -200,53 +270,57 @@ export function App(): ReactElement {
         void loadSinglePreset(first.key);
       }
     },
-    [loadSinglePreset, streetAddon, streetSpecs],
+    [commitInStreetCloseup, commitViewMode, loadSinglePreset, streetAddon, streetSpecs],
   );
 
   const handleBackToStreet = useCallback(() => {
+    commitViewMode('street');
     setHoverInfo(null);
-    setInStreetCloseup(false);
+    commitInStreetCloseup(false);
     void streetAddon.flyBackToStreet({ autoOrbit: true }).catch((err) => {
       setErrorMessage(err instanceof Error ? err.message : 'Failed to return to street view.');
     });
-  }, [streetAddon]);
+  }, [commitInStreetCloseup, commitViewMode, streetAddon]);
+
+  const applyEnvOrSpecPatch = useCallback(
+    (patch: StudioL1Patch) => {
+      const state = getLiveStudioState();
+      const outcome = commitStudioPatch(state, patch);
+      if (patch.mood !== undefined) commitMood(state.mood);
+      if (patch.weather !== undefined) commitWeather(state.weather);
+      if (patch.windSpeedKmh !== undefined) commitWindSpeed(state.windSpeedKmh);
+      if (outcome.updatedSpec) commitActiveSpec(outcome.spec);
+      return outcome;
+    },
+    [commitActiveSpec, commitMood, commitWeather, commitWindSpeed, getLiveStudioState],
+  );
 
   const handleMoodChange = useCallback(
     (nextMood: MoodId) => {
-      setMood(nextMood);
-      if (!inStreetOverview) {
-        setActiveSpec((prev) => applyL1Patch(prev, { mood: nextMood }).spec);
-      }
+      applyEnvOrSpecPatch({ mood: nextMood });
     },
-    [inStreetOverview],
+    [applyEnvOrSpecPatch],
   );
 
   const handleWeatherChange = useCallback(
     (nextWeather: WeatherId) => {
-      setWeather(nextWeather);
-      if (!inStreetOverview) {
-        setActiveSpec((prev) => applyL1Patch(prev, { weather: nextWeather }).spec);
-      }
+      applyEnvOrSpecPatch({ weather: nextWeather });
     },
-    [inStreetOverview],
+    [applyEnvOrSpecPatch],
   );
 
   const handleWindChange = useCallback(
     (nextWind: number) => {
-      setWindSpeedKmh(nextWind);
-      if (!inStreetOverview) {
-        setActiveSpec((prev) => applyL1Patch(prev, { windSpeedKmh: nextWind }).spec);
-      }
+      applyEnvOrSpecPatch({ windSpeedKmh: nextWind });
     },
-    [inStreetOverview],
+    [applyEnvOrSpecPatch],
   );
 
   const handlePatchSpec = useCallback(
     (patch: StudioL1Patch) => {
-      if (inStreetOverview) return;
-      const result = applyL1Patch(activeSpecRef.current, patch);
+      if (isStreetOverviewMode(viewModeRef.current, inStreetCloseupRef.current)) return;
+      const result = applyEnvOrSpecPatch(patch);
       setWarnings(result.warnings);
-      setActiveSpec(result.spec);
 
       const inst = engineRef.current;
       if (!inst) return;
@@ -264,24 +338,31 @@ export function App(): ReactElement {
         setErrorMessage(err instanceof Error ? err.message : 'Failed to apply live spec patch.');
       });
     },
-    [inStreetOverview],
+    [applyEnvOrSpecPatch],
   );
 
   const handleApplyJsonSpec = useCallback(
     (nextSpec: TinySceneSpec, nextWarnings: string[]) => {
+      const wasStreetOverview = isStreetOverviewMode(
+        viewModeRef.current,
+        inStreetCloseupRef.current,
+      );
       setWarnings(nextWarnings);
       setErrorMessage(null);
-      setActiveSpec(nextSpec);
-      setMood(nextSpec.environment.mood);
-      setWeather(nextSpec.environment.weather ?? 'clear');
-      setWindSpeedKmh(nextSpec.environment.windSpeedKmh ?? 0);
+      commitActiveSpec(nextSpec);
+      commitMood(nextSpec.environment.mood);
+      commitWeather(nextSpec.environment.weather ?? 'clear');
+      commitWindSpeed(nextSpec.environment.windSpeedKmh ?? 0);
+
+      if (wasStreetOverview) {
+        commitViewMode(nextSpec.kit === 'box' ? 'box' : 'drink');
+        commitInStreetCloseup(false);
+      }
 
       const inst = engineRef.current;
       if (!inst) return;
 
-      if (inStreetOverview) {
-        setViewMode(nextSpec.kit === 'box' ? 'box' : 'drink');
-        setInStreetCloseup(false);
+      if (wasStreetOverview) {
         void inst.loadSpec(nextSpec).catch((err) => {
           setErrorMessage(err instanceof Error ? err.message : 'Failed to load JSON spec.');
         });
@@ -292,7 +373,14 @@ export function App(): ReactElement {
         setErrorMessage(err instanceof Error ? err.message : 'Failed to apply JSON spec.');
       });
     },
-    [inStreetOverview],
+    [
+      commitActiveSpec,
+      commitInStreetCloseup,
+      commitMood,
+      commitViewMode,
+      commitWeather,
+      commitWindSpeed,
+    ],
   );
 
   const backendBadgeClass =

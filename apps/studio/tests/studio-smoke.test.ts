@@ -4,16 +4,20 @@ import { fileURLToPath } from 'node:url';
 import { CURRENT_SCHEMA_VERSION, validateSpec } from '@tinyverse/schema';
 import { boxKit } from '@tinyverse/kit-box';
 import { drinkKit } from '@tinyverse/kit-drink';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   STUDIO_KITS,
   applyL1Patch,
   buildEmbedSnippet,
   buildStreetGridSpecs,
+  commitStudioPatch,
+  dispatchEngineReady,
   formatSpecJson,
   getPresetByKey,
   getStudioPresets,
+  isStreetOverviewMode,
   parseAndValidateSpecJson,
+  type StudioMutableState,
 } from '../src/studioModel';
 
 const STUDIO_SRC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../src');
@@ -211,5 +215,159 @@ describe('TinyVerse Studio model helpers', () => {
       expect(content).not.toMatch(/from\s+['"]@tinyverse\/ai(?:\/|['"])/);
       expect(content).not.toMatch(/import\s*\(\s*['"]@tinyverse\/ai(?:\/|['"])/);
     }
+  });
+
+  it('preserves all fields across rapid sequential edits on live studio state', () => {
+    const base = getStudioPresets('drink')[0].spec;
+    const state: StudioMutableState = {
+      viewMode: 'drink',
+      inStreetCloseup: false,
+      activeSpec: base,
+      mood: base.environment.mood,
+      weather: base.environment.weather ?? 'clear',
+      windSpeedKmh: base.environment.windSpeedKmh ?? 0,
+    };
+
+    expect(isStreetOverviewMode(state.viewMode, state.inStreetCloseup)).toBe(false);
+
+    // Simulate multiple synchronous edits fired before React commits a render
+    commitStudioPatch(state, { mood: 'night' });
+    commitStudioPatch(state, { weather: 'rain' });
+    commitStudioPatch(state, { windSpeedKmh: 34 });
+    commitStudioPatch(state, { palette: { primary: '#112233', accent: '#FFAA00' } });
+    commitStudioPatch(state, { signboard: { title: 'LATE NIGHT' } });
+    const finalOutcome = commitStudioPatch(state, { signboard: { subtitle: 'Open 24h' } });
+
+    expect(finalOutcome.updatedSpec).toBe(true);
+    expect(finalOutcome.warnings).toEqual([]);
+    expect(state.mood).toBe('night');
+    expect(state.weather).toBe('rain');
+    expect(state.windSpeedKmh).toBe(34);
+    expect(state.activeSpec.environment.mood).toBe('night');
+    expect(state.activeSpec.environment.weather).toBe('rain');
+    expect(state.activeSpec.environment.windSpeedKmh).toBe(34);
+    expect(state.activeSpec.palette.primary).toBe('#112233');
+    expect(state.activeSpec.palette.accent).toBe('#FFAA00');
+    expect(state.activeSpec.surfaces.signboard?.textCanvas?.title).toBe('LATE NIGHT');
+    expect(state.activeSpec.surfaces.signboard?.textCanvas?.subtitle).toBe('Open 24h');
+
+    // Original preset remains untouched
+    expect(base.environment.mood).not.toBe('night');
+    expect(base.palette.primary).not.toBe('#112233');
+
+    // While in street overview, env controls update live refs without mutating activeSpec
+    const beforeStreetSpec = state.activeSpec;
+    state.viewMode = 'street';
+    state.inStreetCloseup = false;
+    expect(isStreetOverviewMode(state.viewMode, state.inStreetCloseup)).toBe(true);
+
+    const overviewEnv = commitStudioPatch(state, { mood: 'sunset', weather: 'snow', windSpeedKmh: 12 });
+    expect(overviewEnv.updatedSpec).toBe(false);
+    expect(state.mood).toBe('sunset');
+    expect(state.weather).toBe('snow');
+    expect(state.windSpeedKmh).toBe(12);
+    expect(state.activeSpec).toBe(beforeStreetSpec);
+
+    // Entering street closeup re-enables spec edits
+    state.inStreetCloseup = true;
+    expect(isStreetOverviewMode(state.viewMode, state.inStreetCloseup)).toBe(false);
+    const closeupOutcome = commitStudioPatch(state, { mood: 'day' });
+    expect(closeupOutcome.updatedSpec).toBe(true);
+    expect(state.activeSpec.environment.mood).toBe('day');
+  });
+
+  it('dispatches Street Grid with active env state when switched before engine ready', async () => {
+    const streetSpecs = buildStreetGridSpecs();
+    const boxPreset = getStudioPresets('box')[0].spec;
+    const state: StudioMutableState = {
+      viewMode: 'street',
+      inStreetCloseup: false,
+      activeSpec: boxPreset,
+      mood: 'sunset',
+      weather: 'rain',
+      windSpeedKmh: 22,
+    };
+
+    const callOrder: string[] = [];
+    const instance = {
+      loadSpec: vi.fn(async () => {
+        callOrder.push('loadSpec');
+      }),
+      setMood: vi.fn((m: string, immediate?: boolean) => {
+        callOrder.push(`setMood:${m}:${String(immediate)}`);
+      }),
+      setWeather: vi.fn((w: string, immediate?: boolean) => {
+        callOrder.push(`setWeather:${w}:${String(immediate)}`);
+      }),
+      setWindSpeed: vi.fn((k: number, immediate?: boolean) => {
+        callOrder.push(`setWindSpeed:${k}:${String(immediate)}`);
+      }),
+    };
+    const streetAddon = {
+      setGridSpecs: vi.fn(async () => {
+        callOrder.push('setGridSpecs');
+        // Simulate mood changing while grid assets are still mounting
+        state.mood = 'night';
+      }),
+    };
+
+    const branch = await dispatchEngineReady({
+      instance,
+      streetAddon,
+      streetSpecs,
+      getState: () => state,
+    });
+
+    expect(branch).toBe('street');
+    expect(streetAddon.setGridSpecs).toHaveBeenCalledWith(streetSpecs, { autoOrbit: true });
+    expect(instance.loadSpec).not.toHaveBeenCalled();
+    expect(instance.setMood).toHaveBeenCalledWith('night', true);
+    expect(instance.setWeather).toHaveBeenCalledWith('rain', true);
+    expect(instance.setWindSpeed).toHaveBeenCalledWith(22, true);
+    expect(callOrder).toEqual([
+      'setGridSpecs',
+      'setMood:night:true',
+      'setWeather:rain:true',
+      'setWindSpeed:22:true',
+    ]);
+
+    // Switching away from street while setGridSpecs is in flight skips applying street env state
+    vi.clearAllMocks();
+    streetAddon.setGridSpecs.mockImplementationOnce(async () => {
+      state.viewMode = 'box';
+    });
+    await dispatchEngineReady({
+      instance,
+      streetAddon,
+      streetSpecs,
+      getState: () => state,
+    });
+    expect(instance.setMood).not.toHaveBeenCalled();
+    expect(instance.setWeather).not.toHaveBeenCalled();
+    expect(instance.setWindSpeed).not.toHaveBeenCalled();
+
+    // When viewMode is a single kit at boot, dispatchEngineReady loads the latest activeSpec
+    vi.clearAllMocks();
+    commitStudioPatch(state, { mood: 'night', signboard: { title: 'PREBOOT BOX' } });
+    const singleBranch = await dispatchEngineReady({
+      instance,
+      streetAddon,
+      streetSpecs,
+      getState: () => state,
+    });
+    expect(singleBranch).toBe('single');
+    expect(streetAddon.setGridSpecs).not.toHaveBeenCalled();
+    expect(instance.loadSpec).toHaveBeenCalledTimes(1);
+    expect(instance.loadSpec).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: boxPreset.id,
+        environment: expect.objectContaining({ mood: 'night' }),
+        surfaces: expect.objectContaining({
+          signboard: expect.objectContaining({
+            textCanvas: expect.objectContaining({ title: 'PREBOOT BOX' }),
+          }),
+        }),
+      }),
+    );
   });
 });

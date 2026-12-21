@@ -63,6 +63,30 @@ export interface JsonValidationOutcome {
   error: string | null;
 }
 
+export interface StudioMutableState {
+  viewMode: StudioViewMode;
+  inStreetCloseup: boolean;
+  activeSpec: TinySceneSpec;
+  mood: MoodId;
+  weather: WeatherId;
+  windSpeedKmh: number;
+}
+
+export interface StudioEngineReadyTarget {
+  loadSpec(spec: TinySceneSpec): Promise<void>;
+  setMood(mood: MoodId, immediate?: boolean): void;
+  setWeather(weather: WeatherId, immediate?: boolean): void;
+  setWindSpeed(kmh: number, immediate?: boolean): void;
+}
+
+export interface StudioStreetGridTarget {
+  setGridSpecs(specs: TinySceneSpec[], options?: { autoOrbit?: boolean }): Promise<void>;
+}
+
+export function isStreetOverviewMode(viewMode: StudioViewMode, inStreetCloseup: boolean): boolean {
+  return viewMode === 'street' && !inStreetCloseup;
+}
+
 const DEFAULT_SIGNBOARD: SignboardSpec = {
   title: 'MINI SHOP',
   subtitle: '',
@@ -212,6 +236,57 @@ export function applyL1Patch(
   }
 
   return validateSpec(next);
+}
+
+/**
+ * Synchronously applies a spec/environment edit onto a live ref-backed state object so rapid
+ * sequential edits before React commits never read a stale `activeSpec`.
+ */
+export function commitStudioPatch(
+  state: StudioMutableState,
+  patch: StudioL1Patch,
+): { spec: TinySceneSpec; warnings: string[]; updatedSpec: boolean } {
+  if (isStreetOverviewMode(state.viewMode, state.inStreetCloseup)) {
+    if (patch.mood !== undefined) state.mood = patch.mood;
+    if (patch.weather !== undefined) state.weather = patch.weather;
+    if (patch.windSpeedKmh !== undefined) state.windSpeedKmh = patch.windSpeedKmh;
+    return { spec: state.activeSpec, warnings: [], updatedSpec: false };
+  }
+
+  const result = applyL1Patch(state.activeSpec, patch);
+  state.activeSpec = result.spec;
+  if (patch.mood !== undefined) state.mood = result.spec.environment.mood;
+  if (patch.weather !== undefined) state.weather = result.spec.environment.weather ?? 'clear';
+  if (patch.windSpeedKmh !== undefined) {
+    state.windSpeedKmh = result.spec.environment.windSpeedKmh ?? 0;
+  }
+  return { spec: result.spec, warnings: result.warnings, updatedSpec: true };
+}
+
+/**
+ * Dispatches initial scene loading once `engine.init()` resolves, honoring any mode or
+ * preset switch made by the user while the renderer was still booting.
+ */
+export async function dispatchEngineReady(params: {
+  instance: StudioEngineReadyTarget;
+  streetAddon: StudioStreetGridTarget;
+  streetSpecs: TinySceneSpec[];
+  getState: () => Readonly<StudioMutableState>;
+}): Promise<'street' | 'single'> {
+  const initial = params.getState();
+  if (initial.viewMode === 'street') {
+    await params.streetAddon.setGridSpecs(params.streetSpecs, { autoOrbit: true });
+    const latest = params.getState();
+    if (latest.viewMode === 'street') {
+      params.instance.setMood(latest.mood, true);
+      params.instance.setWeather(latest.weather, true);
+      params.instance.setWindSpeed(latest.windSpeedKmh, true);
+    }
+    return 'street';
+  }
+
+  await params.instance.loadSpec(initial.activeSpec);
+  return 'single';
 }
 
 export function formatSpecJson(spec: TinySceneSpec): string {
