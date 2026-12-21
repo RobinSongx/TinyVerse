@@ -8,14 +8,16 @@ import {
   type TinySceneSpec,
 } from '@tinyverse/schema';
 import {
-  createExtrudedCutoutMesh,
   createBillboardCutoutRig,
+  createExtrudedCutoutMesh,
   extractCellRgba,
   extractOpaqueBounds,
   getCellUvRect,
+  loadAtlasTexture,
   traceAlphaContour,
   type CutoutCanvasLike,
 } from '@tinyverse/engine/cutout';
+import { createAssetResolver } from '../src/assets/resolver';
 import {
   MOOD_PRESETS,
   WEATHER_PRESETS,
@@ -153,6 +155,78 @@ describe('@tinyverse/engine/cutout', () => {
     expect(bottomRight.u1).toBeCloseTo(1, 6);
     expect(bottomRight.v0).toBeCloseTo(0, 6);
     expect(bottomRight.v1).toBeCloseTo(0.5, 6);
+  });
+
+  it('loadAtlasTexture isolates per-caller wrapS/wrapT/anisotropy without mutating cached textures', async () => {
+    const { createCanvas } = makeMockCanvasFactory();
+    const resolver = createAssetResolver({
+      createCanvas,
+      loadImage: async () => ({ naturalWidth: 64, naturalHeight: 64 }),
+    });
+
+    const uri = 'kit://drink/sheet.png';
+    const baseTex = await loadAtlasTexture(uri, resolver);
+    expect(baseTex).not.toBeNull();
+    const defaultWrapS = baseTex!.wrapS;
+    const defaultWrapT = baseTex!.wrapT;
+    const defaultAnisotropy = baseTex!.anisotropy;
+
+    const repeatTex = await loadAtlasTexture(uri, resolver, {
+      wrapS: THREE.RepeatWrapping,
+      wrapT: THREE.MirroredRepeatWrapping,
+      anisotropy: 8,
+    });
+    expect(repeatTex).not.toBeNull();
+    expect(repeatTex).not.toBe(baseTex);
+    expect(repeatTex!.source).toBe(baseTex!.source);
+    expect(repeatTex!.wrapS).toBe(THREE.RepeatWrapping);
+    expect(repeatTex!.wrapT).toBe(THREE.MirroredRepeatWrapping);
+    expect(repeatTex!.anisotropy).toBe(8);
+
+    // Base cached texture remains completely untouched.
+    expect(baseTex!.wrapS).toBe(defaultWrapS);
+    expect(baseTex!.wrapT).toBe(defaultWrapT);
+    expect(baseTex!.anisotropy).toBe(defaultAnisotropy);
+
+    // A third caller with different options does not overwrite either earlier caller.
+    const clampTex = await loadAtlasTexture(uri, resolver, {
+      wrapS: THREE.ClampToEdgeWrapping,
+      wrapT: THREE.RepeatWrapping,
+      anisotropy: 2,
+    });
+    expect(clampTex).not.toBeNull();
+    expect(clampTex).not.toBe(repeatTex);
+    expect(clampTex!.source).toBe(baseTex!.source);
+    expect(clampTex!.wrapS).toBe(THREE.ClampToEdgeWrapping);
+    expect(clampTex!.wrapT).toBe(THREE.RepeatWrapping);
+    expect(clampTex!.anisotropy).toBe(2);
+    expect(repeatTex!.wrapS).toBe(THREE.RepeatWrapping);
+    expect(repeatTex!.wrapT).toBe(THREE.MirroredRepeatWrapping);
+    expect(repeatTex!.anisotropy).toBe(8);
+
+    // Disposing a cloned view must not dispose the shared cached texture.
+    let baseDisposed = false;
+    let repeatDisposed = false;
+    baseTex!.addEventListener('dispose', () => {
+      baseDisposed = true;
+    });
+    repeatTex!.addEventListener('dispose', () => {
+      repeatDisposed = true;
+    });
+    repeatTex!.dispose();
+    clampTex!.dispose();
+    expect(repeatDisposed).toBe(true);
+    expect(baseDisposed).toBe(false);
+
+    // Releasing via resolver maintains accurate ref counting.
+    resolver.releaseTexture(uri);
+    resolver.releaseTexture(uri);
+    expect(resolver.getStats().activeRefs).toBe(1);
+    resolver.releaseTexture(uri);
+    expect(resolver.getStats().activeRefs).toBe(0);
+
+    resolver.disposeAll();
+    expect(baseDisposed).toBe(true);
   });
 
   it('extractCellRgba normalizes non-canvas images before cropping and warns on tainted canvas', () => {

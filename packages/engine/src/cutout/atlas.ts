@@ -86,6 +86,12 @@ function getSourceDimensions(image: ImageLike): { width: number; height: number 
 /**
  * Loads an atlas/sticker texture via the shared `AssetResolver`, preserving
  * WebKit indexed-PNG RGBA normalization, caching, and ref-counting.
+ *
+ * When `wrapS`, `wrapT`, or `anisotropy` differ from the shared cached texture,
+ * returns a lightweight `tex.clone()` view sharing the underlying `source` so
+ * per-caller sampling state never mutates the cached instance. Callers should
+ * release the URI via `resolver.releaseTexture(uri)`; disposing a cloned view
+ * leaves the shared cached texture and `source` intact.
  */
 export async function loadAtlasTexture(
   uri: string | null | undefined,
@@ -95,10 +101,22 @@ export async function loadAtlasTexture(
   if (!uri) return null;
   const tex = await resolver.loadTexture(uri);
   if (!tex) return null;
-  if (options.wrapS !== undefined) tex.wrapS = options.wrapS;
-  if (options.wrapT !== undefined) tex.wrapT = options.wrapT;
-  if (options.anisotropy !== undefined) tex.anisotropy = options.anisotropy;
-  return tex;
+
+  const needsCustomSampling =
+    (options.wrapS !== undefined && options.wrapS !== tex.wrapS) ||
+    (options.wrapT !== undefined && options.wrapT !== tex.wrapT) ||
+    (options.anisotropy !== undefined && options.anisotropy !== tex.anisotropy);
+
+  if (!needsCustomSampling) {
+    return tex;
+  }
+
+  const view = tex.clone();
+  view.userData = { ...tex.userData, isTextureView: true };
+  if (options.wrapS !== undefined) view.wrapS = options.wrapS;
+  if (options.wrapT !== undefined) view.wrapT = options.wrapT;
+  if (options.anisotropy !== undefined) view.anisotropy = options.anisotropy;
+  return view;
 }
 
 /**
