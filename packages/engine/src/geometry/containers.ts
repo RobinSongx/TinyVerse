@@ -68,10 +68,15 @@ function roundedBoxPerimeterU(x: number, z: number, width: number, depth: number
   return u >= 1 ? u - 1 : u < 0 ? u + 1 : u;
 }
 
-function createRoundedRectShape(width: number, depth: number, cornerRadius: number): THREE.Shape {
+function createRoundedRectShape(
+  width: number,
+  depth: number,
+  cornerRadius: number,
+  maxRadiusRatio = 0.48,
+): THREE.Shape {
   const hw = width * 0.5;
   const hd = depth * 0.5;
-  const r = Math.max(0.001, Math.min(cornerRadius, hw * 0.48, hd * 0.48));
+  const r = Math.max(0.001, Math.min(cornerRadius, hw * maxRadiusRatio, hd * maxRadiusRatio));
   const shape = new THREE.Shape();
   shape.moveTo(-hw + r, -hd);
   shape.lineTo(hw - r, -hd);
@@ -238,7 +243,12 @@ function buildRoundedBoxDecorations(
 
   if (lidStyle === 'flat' || lidStyle === 'tuck_flap' || lidStyle === 'ribbon') {
     const { outerCornerR } = getRoundedBoxCornerRadii(width, depth, bevel);
-    const creaseShape = createRoundedRectShape(width + 0.002, depth + 0.002, outerCornerR + 0.001);
+    const creaseShape = createRoundedRectShape(
+      width + 0.002,
+      depth + 0.002,
+      outerCornerR + 0.001,
+      0.98,
+    );
     const creaseGeo = new THREE.ExtrudeGeometry(creaseShape, {
       depth: 0.006,
       steps: 1,

@@ -419,15 +419,19 @@ describe('materials facade and buildContainer', () => {
     expect(bevelFrontRightU).toBeGreaterThan(bevelFrontLeftU);
 
     // Verify container_lid_crease matches the rounded outer contour (no sharp corner tabs)
-    const innerW = dims.width - 2 * dims.bevelRadius;
-    const innerD = dims.depth - 2 * dims.bevelRadius;
-    const innerCornerR = Math.min(dims.bevelRadius * 0.85, innerW * 0.24, innerD * 0.24);
-    const outerCornerR = innerCornerR + dims.bevelRadius;
-    const creaseHalfW = dims.width * 0.5 + 0.001;
-    const creaseHalfD = dims.depth * 0.5 + 0.001;
-    const creaseCornerR = outerCornerR + 0.001;
+    const assertCreaseFlushWithRoundedSilhouette = (
+      containerGroup: THREE.Group,
+      d: { width: number; depth: number; height: number; bevelRadius: number },
+      label: string,
+    ) => {
+      const innerW = d.width - 2 * d.bevelRadius;
+      const innerD = d.depth - 2 * d.bevelRadius;
+      const innerCornerR = Math.min(d.bevelRadius * 0.85, innerW * 0.24, innerD * 0.24);
+      const outerCornerR = innerCornerR + d.bevelRadius;
+      const creaseHalfW = d.width * 0.5 + 0.001;
+      const creaseHalfD = d.depth * 0.5 + 0.001;
+      const creaseCornerR = outerCornerR + 0.001;
 
-    const assertCreaseFlushWithRoundedSilhouette = (containerGroup: THREE.Group, label: string) => {
       const crease = containerGroup.getObjectByName('container_lid_crease') as THREE.Mesh;
       expect(crease, `${label} missing container_lid_crease`).toBeDefined();
       assertValidGeometry(crease.geometry, `${label} container_lid_crease`);
@@ -453,7 +457,26 @@ describe('materials facade and buildContainer', () => {
       expect(cornerArcVerts, `${label} crease should trace rounded corners`).toBeGreaterThan(0);
     };
 
-    assertCreaseFlushWithRoundedSilhouette(group, 'flat');
+    assertCreaseFlushWithRoundedSilhouette(group, dims, 'flat');
+
+    // Larger valid bevel radii where outerCornerR exceeds 0.24 * min(width, depth)
+    for (const largeDims of [
+      { width: 0.4, depth: 0.4, height: 0.4, bevelRadius: 0.06 },
+      { width: 0.28, depth: 0.28, height: 0.34, bevelRadius: 0.056 },
+    ]) {
+      const largeSpec = makeBaseSpec({
+        shape: 'rounded_box',
+        ...largeDims,
+        lidStyle: 'flat',
+        windowFront: false,
+      });
+      const built = buildContainer(largeSpec, {}, { uniforms, outlineMat });
+      assertCreaseFlushWithRoundedSilhouette(
+        built.group,
+        largeDims,
+        `large-bevel-${largeDims.bevelRadius}`,
+      );
+    }
 
     // Optional lidStyle variants & windowFront remain strictly inside PLINTH_SIZE
     for (const lidStyle of ['tuck_flap', 'ribbon'] as const) {
@@ -464,7 +487,7 @@ describe('materials facade and buildContainer', () => {
         windowFront: true,
       });
       const built = buildContainer(variantSpec, {}, { uniforms, outlineMat });
-      assertCreaseFlushWithRoundedSilhouette(built.group, lidStyle);
+      assertCreaseFlushWithRoundedSilhouette(built.group, dims, lidStyle);
       built.group.updateMatrixWorld(true);
       const vBox = new THREE.Box3().setFromObject(built.group);
       expect(vBox.min.x).toBeGreaterThan(-PLINTH_SIZE * 0.5);
