@@ -1,12 +1,12 @@
 import {
+  appendNegativePrompt,
   buildPhotoRenderPrompt,
   buildStickerSheetPrompt,
   buildTopperPrompt,
   buildVlmPrompt,
   buildWrapPrompt,
   isRecord,
-  normalizeScenePlan,
-  stripJsonCodeFence,
+  safeParseScenePlanJson,
 } from '../postprocess/imageSanitizer';
 import type {
   AiHints,
@@ -97,8 +97,7 @@ export function createOpenAiProvider(options: OpenAiProviderOptions): AiProvider
       choices?: Array<{ message?: { content?: string } }>;
     };
     const rawText = json.choices?.[0]?.message?.content ?? '{}';
-    const parsed: unknown = JSON.parse(stripJsonCodeFence(rawText));
-    return normalizeScenePlan(parsed, hints);
+    return safeParseScenePlanJson(rawText, hints);
   }
 
   return {
@@ -148,7 +147,10 @@ export function createOpenAiProvider(options: OpenAiProviderOptions): AiProvider
 
     async renderPhotoPreview(request: PhotoRenderRequest): Promise<PhotoRenderResult> {
       const mime = request.mimeType ?? 'image/png';
-      const prompt = buildPhotoRenderPrompt(request.spec, request.promptPack, request.prompt);
+      const prompt = appendNegativePrompt(
+        buildPhotoRenderPrompt(request.spec, request.promptPack, request.prompt),
+        request.negativePrompt,
+      );
       const form = new FormData();
       form.append('model', imageModel);
       form.append('prompt', prompt);

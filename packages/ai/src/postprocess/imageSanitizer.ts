@@ -169,15 +169,26 @@ export async function sanitizeInputImage(
   let pipe = sharp(rotated.data);
   const w = rotated.info.width ?? 0;
   const h = rotated.info.height ?? 0;
-  const shortest = Math.min(w, h);
-  if (shortest > 0 && shortest < minSide) {
-    const scale = Math.ceil(minSide / shortest);
-    pipe = pipe.resize(w * scale, h * scale, { fit: 'fill' });
+  if (w > 0 && h > 0) {
+    let targetW = w;
+    let targetH = h;
+    const shortest = Math.min(targetW, targetH);
+    if (shortest < minSide) {
+      const upScale = Math.ceil(minSide / shortest);
+      targetW = Math.round(targetW * upScale);
+      targetH = Math.round(targetH * upScale);
+    }
+    const longest = Math.max(targetW, targetH);
+    if (longest > maxSide) {
+      const downScale = maxSide / longest;
+      targetW = Math.max(1, Math.round(targetW * downScale));
+      targetH = Math.max(1, Math.round(targetH * downScale));
+    }
+    if (targetW !== w || targetH !== h) {
+      pipe = pipe.resize(targetW, targetH, { fit: 'fill' });
+    }
   }
-  return pipe
-    .resize({ width: maxSide, height: maxSide, fit: 'inside', withoutEnlargement: true })
-    .jpeg({ quality })
-    .toBuffer();
+  return pipe.jpeg({ quality }).toBuffer();
 }
 
 export function stripJsonCodeFence(text: string): string {
@@ -186,6 +197,91 @@ export function stripJsonCodeFence(text: string): string {
     .replace(/^```\s*/i, '')
     .replace(/```\s*$/, '')
     .trim();
+}
+
+function extractBalancedJsonSpan(text: string): string | null {
+  let start = -1;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === '{') {
+      if (depth === 0) start = i;
+      depth += 1;
+    } else if (ch === '}' && depth > 0) {
+      depth -= 1;
+      if (depth === 0 && start >= 0) {
+        return text.slice(start, i + 1);
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Tolerantly parses raw LLM JSON (including prose-wrapped or fenced output) into a normalized
+ * `AiScenePlan`. Never throws; falls back to defaults and surfaces parse warnings on `plan.warnings`.
+ */
+export function safeParseScenePlanJson(rawText: string, hints: AiHints = {}): AiScenePlan {
+  const warnings: string[] = [];
+  const text = String(rawText ?? '').trim();
+  const candidates: string[] = [];
+
+  if (text.length > 0) {
+    candidates.push(stripJsonCodeFence(text));
+    const fenceRe = /```(?:json)?\s*([\s\S]*?)```/gi;
+    let match: RegExpExecArray | null = fenceRe.exec(text);
+    while (match !== null) {
+      if (match[1]?.trim()) candidates.push(match[1].trim());
+      match = fenceRe.exec(text);
+    }
+    const balanced = extractBalancedJsonSpan(text);
+    if (balanced) candidates.push(balanced);
+  }
+
+  let parsed: unknown = null;
+  let lastError: string | null = null;
+  let foundObject = false;
+
+  for (const candidate of candidates) {
+    try {
+      const value: unknown = JSON.parse(candidate);
+      if (isRecord(value)) {
+        parsed = value;
+        foundObject = true;
+        break;
+      }
+      lastError = 'parsed JSON value was not an object';
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  if (!foundObject) {
+    warnings.push(
+      `VLM JSON parse failed, falling back to default scene plan${lastError ? `: ${lastError}` : ''}`,
+    );
+    parsed = {};
+  }
+
+  const plan = normalizeScenePlan(parsed, hints);
+  return warnings.length > 0 ? { ...plan, warnings } : plan;
 }
 
 function clampText(raw: unknown, fallback: string, maxLen: number): string {
@@ -426,7 +522,7 @@ export function buildDefaultAttachments(
   ];
 }
 
-export function assembleTinySceneSpec(
+export function assembleTinySceneSpecWithWarnings(
   plan: AiScenePlan,
   id: string,
   assets: AssembleAssetUrls = {},
@@ -436,7 +532,7 @@ export function assembleTinySceneSpec(
     defaultStickers?: string | null;
     defaultAttachments?: AttachmentSpec[];
   } = {},
-): TinySceneSpec {
+): { spec: TinySceneSpec; warnings: string[] } {
   const wrapSurfaceId = options.wrapSurfaceId ?? 'body';
   const topperSurfaceId = options.topperSurfaceId ?? 'topper';
   const wrapAlbedo = assets.wrapUrl ?? null;
@@ -503,7 +599,21 @@ export function assembleTinySceneSpec(
     ...(plan.metadata ? { metadata: plan.metadata } : {}),
   };
 
-  return validateSpec(rawSpec).spec;
+  return validateSpec(rawSpec);
+}
+
+export function assembleTinySceneSpec(
+  plan: AiScenePlan,
+  id: string,
+  assets: AssembleAssetUrls = {},
+  options: {
+    wrapSurfaceId?: string;
+    topperSurfaceId?: string;
+    defaultStickers?: string | null;
+    defaultAttachments?: AttachmentSpec[];
+  } = {},
+): TinySceneSpec {
+  return assembleTinySceneSpecWithWarnings(plan, id, assets, options).spec;
 }
 
 export function buildVlmPrompt(hints: AiHints = {}, userPrompt?: string): string {
@@ -584,4 +694,10 @@ export function buildPhotoRenderPrompt(
     `Preserve silhouette, container shape (${spec.container.shape}), color palette (${spec.palette.primary}, ${spec.palette.secondary}, ${spec.palette.accent}), and ${spec.environment.mood} mood lighting.`,
     'Crisp tabletop macro depth of field, softbox rim highlights, tactile matte paper and satin ceramic textures, realistic contact shadows.',
   ].join(' ');
+}
+
+export function appendNegativePrompt(prompt: string, negativePrompt?: string): string {
+  const neg = negativePrompt?.trim();
+  if (!neg) return prompt;
+  return `${prompt}\nAvoid: ${neg}`;
 }

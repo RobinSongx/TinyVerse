@@ -1,9 +1,8 @@
 import { randomBytes } from 'node:crypto';
 import sharp from 'sharp';
-import { validateSpec } from '@tinyverse/schema';
 import { buildStickerSheetPng, buildWrapPng } from './postprocess/atlasProcessor';
 import {
-  assembleTinySceneSpec,
+  assembleTinySceneSpecWithWarnings,
   sanitizeInputImage,
 } from './postprocess/imageSanitizer';
 import { createAiProviderRouter } from './providers/router';
@@ -73,6 +72,10 @@ export async function runModeAPipeline(input: ModeAInput): Promise<ModeAResult> 
               hints,
             }));
 
+  if (plan.warnings && plan.warnings.length > 0) {
+    warnings.push(...plan.warnings);
+  }
+
   const assembleOptions = {
     wrapSurfaceId: input.wrapSurfaceId,
     topperSurfaceId: input.topperSurfaceId,
@@ -81,7 +84,7 @@ export async function runModeAPipeline(input: ModeAInput): Promise<ModeAResult> 
   };
 
   // Stage 1: Emit valid skeleton previewSpec immediately before expensive image generation starts
-  const previewSpec = assembleTinySceneSpec(plan, id, {}, assembleOptions);
+  const previewSpec = assembleTinySceneSpecWithWarnings(plan, id, {}, assembleOptions).spec;
   input.onPreviewSpec?.(previewSpec);
 
   // Stage 2: Parallel asset generation with 1x retry + independent graceful degradation
@@ -158,9 +161,8 @@ export async function runModeAPipeline(input: ModeAInput): Promise<ModeAResult> 
     }
   }
 
-  const assembled = assembleTinySceneSpec(plan, id, assets, assembleOptions);
-  const validated = validateSpec(assembled);
-  for (const w of validated.warnings) {
+  const assembled = assembleTinySceneSpecWithWarnings(plan, id, assets, assembleOptions);
+  for (const w of assembled.warnings) {
     warnings.push(`spec validation: ${w}`);
   }
 
@@ -168,7 +170,7 @@ export async function runModeAPipeline(input: ModeAInput): Promise<ModeAResult> 
     assets.specUrl = await storage.putObject(
       id,
       'spec.json',
-      Buffer.from(JSON.stringify(validated.spec, null, 2)),
+      Buffer.from(JSON.stringify(assembled.spec, null, 2)),
       'application/json; charset=utf-8',
     );
   }
@@ -177,7 +179,7 @@ export async function runModeAPipeline(input: ModeAInput): Promise<ModeAResult> 
     id,
     providerUsed: provider.name,
     previewSpec,
-    finalSpec: validated.spec,
+    finalSpec: assembled.spec,
     assets,
     warnings,
   };

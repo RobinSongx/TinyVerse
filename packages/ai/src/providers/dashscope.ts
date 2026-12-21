@@ -5,8 +5,7 @@ import {
   buildVlmPrompt,
   buildWrapPrompt,
   isRecord,
-  normalizeScenePlan,
-  stripJsonCodeFence,
+  safeParseScenePlanJson,
 } from '../postprocess/imageSanitizer';
 import type {
   AiHints,
@@ -72,7 +71,11 @@ export function createDashScopeProvider(options: DashScopeProviderOptions): AiPr
 
   const host = resolveDashScopeHost(baseUrl, region);
 
-  async function callImage(content: Array<Record<string, string>>, size: string): Promise<Buffer> {
+  async function callImage(
+    content: Array<Record<string, string>>,
+    size: string,
+    extraParameters: Record<string, unknown> = {},
+  ): Promise<Buffer> {
     const res = await fetchImpl(`${host}/api/v1/services/aigc/multimodal-generation/generation`, {
       method: 'POST',
       headers: {
@@ -82,7 +85,7 @@ export function createDashScopeProvider(options: DashScopeProviderOptions): AiPr
       body: JSON.stringify({
         model: imageModel,
         input: { messages: [{ role: 'user', content }] },
-        parameters: { size, n: 1, prompt_extend: false },
+        parameters: { size, n: 1, prompt_extend: false, ...extraParameters },
       }),
     });
     if (!res.ok) {
@@ -124,8 +127,7 @@ export function createDashScopeProvider(options: DashScopeProviderOptions): AiPr
       choices?: Array<{ message?: { content?: string } }>;
     };
     const rawText = json.choices?.[0]?.message?.content ?? '{}';
-    const parsed: unknown = JSON.parse(stripJsonCodeFence(rawText));
-    return normalizeScenePlan(parsed, hints);
+    return safeParseScenePlanJson(rawText, hints);
   }
 
   return {
@@ -180,9 +182,11 @@ export function createDashScopeProvider(options: DashScopeProviderOptions): AiPr
       const mime = request.mimeType ?? 'image/png';
       const dataUri = `data:${mime};base64,${request.imageBuffer.toString('base64')}`;
       const prompt = buildPhotoRenderPrompt(request.spec, request.promptPack, request.prompt);
+      const neg = request.negativePrompt?.trim();
       const imageBuffer = await callImage(
         [{ image: dataUri }, { text: prompt }],
         request.size ?? '1024*1024',
+        neg ? { negative_prompt: neg } : {},
       );
       return { imageBuffer, mimeType: 'image/png' };
     },

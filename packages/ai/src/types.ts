@@ -53,6 +53,7 @@ export interface AiScenePlan {
   chromaKey: string;
   promptPack?: KitPromptPack;
   metadata?: Record<string, unknown>;
+  warnings?: string[];
 }
 
 export interface PhotoRenderRequest {

@@ -1,5 +1,7 @@
 import sharp from 'sharp';
 import {
+  appendNegativePrompt,
+  buildPhotoRenderPrompt,
   normalizeScenePlan,
   parseHex,
   toHex,
@@ -171,6 +173,11 @@ export function createMockProvider(): AiProvider {
     },
 
     async renderPhotoPreview(request: PhotoRenderRequest): Promise<PhotoRenderResult> {
+      // Honor prompt + negativePrompt contract cleanly in offline mode without altering pixels
+      void appendNegativePrompt(
+        buildPhotoRenderPrompt(request.spec, request.promptPack, request.prompt),
+        request.negativePrompt,
+      );
       const meta = await sharp(request.imageBuffer).metadata();
       const width = meta.width && meta.width > 0 ? meta.width : 512;
       const height = meta.height && meta.height > 0 ? meta.height : 512;

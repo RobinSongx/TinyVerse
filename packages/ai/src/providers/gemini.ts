@@ -1,12 +1,12 @@
 import {
+  appendNegativePrompt,
   buildPhotoRenderPrompt,
   buildStickerSheetPrompt,
   buildTopperPrompt,
   buildVlmPrompt,
   buildWrapPrompt,
   isRecord,
-  normalizeScenePlan,
-  stripJsonCodeFence,
+  safeParseScenePlanJson,
 } from '../postprocess/imageSanitizer';
 import type {
   AiHints,
@@ -90,8 +90,7 @@ export function createGeminiProvider(options: GeminiProviderOptions): AiProvider
     };
     const text =
       json.candidates?.[0]?.content?.parts?.find((p) => typeof p.text === 'string')?.text ?? '{}';
-    const parsed: unknown = JSON.parse(stripJsonCodeFence(text));
-    return normalizeScenePlan(parsed, hints);
+    return safeParseScenePlanJson(text, hints);
   }
 
   return {
@@ -154,7 +153,10 @@ export function createGeminiProvider(options: GeminiProviderOptions): AiProvider
     },
 
     async renderPhotoPreview(request: PhotoRenderRequest): Promise<PhotoRenderResult> {
-      const prompt = buildPhotoRenderPrompt(request.spec, request.promptPack, request.prompt);
+      const prompt = appendNegativePrompt(
+        buildPhotoRenderPrompt(request.spec, request.promptPack, request.prompt),
+        request.negativePrompt,
+      );
       const json = await callGemini(imageModel, {
         contents: [
           {

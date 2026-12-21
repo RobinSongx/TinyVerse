@@ -5,6 +5,7 @@ import sharp from 'sharp';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { validateSpec, type TinySceneSpec } from '@tinyverse/schema';
 import {
+  buildStickerSheetPng,
   createAiProviderRouter,
   createDashScopeProvider,
   createGeminiProvider,
@@ -16,6 +17,8 @@ import {
   processStickerSheet,
   runModeAPipeline,
   runModeBPreview,
+  safeParseScenePlanJson,
+  sanitizeInputImage,
   signAwsV4Put,
   type AiProvider,
 } from '../src/index';
@@ -470,5 +473,201 @@ describe('@tinyverse/ai pipeline', () => {
     expect(signed.Authorization).toMatch(
       /^AWS4-HMAC-SHA256 Credential=AKIAEXAMPLE\/20261221\/auto\/s3\/aws4_request/,
     );
+  });
+
+  it('recovers safely from prose-wrapped or malformed LLM JSON and surfaces validateSpec warnings in Mode A', async () => {
+    const prose = safeParseScenePlanJson(
+      'Sure! Here is your plan:\n```json\n{"title":"PROSE","palette":{"primary":"#AABBCC"}}\n```\nHope that helps!',
+    );
+    expect(prose.title).toBe('PROSE');
+    expect(prose.palette.primary).toBe('#AABBCC');
+    expect(prose.warnings ?? []).toEqual([]);
+
+    const photo = await makeSamplePhoto(120, 140, 160);
+    const mock = createMockProvider();
+    const brokenJsonFetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          choices: [{ message: { content: 'Sorry, I made invalid JSON: {"title": oops' } }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+    const brokenOai = createOpenAiProvider({
+      apiKey: 'oa-key',
+      fetchImpl: brokenJsonFetch as unknown as typeof fetch,
+    });
+    const brokenModeA = await runModeAPipeline({
+      photoBuffer: photo,
+      provider: {
+        ...brokenOai,
+        generateSurfaceWrap: (plan, buf) => mock.generateSurfaceWrap(plan, buf),
+        generateStickerSheet: (plan, buf) => mock.generateStickerSheet(plan, buf),
+      },
+    });
+    expect(brokenModeA.warnings.some((w) => /json|parse/i.test(w))).toBe(true);
+    expect(validateSpec(brokenModeA.finalSpec).warnings).toEqual([]);
+
+    const outOfRangeFetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  title: 'CLAMP',
+                  container: {
+                    shape: 'frustum',
+                    topRadius: 99,
+                    bottomRadius: 0.16,
+                    height: 0.4,
+                    translucent: false,
+                  },
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+    const outOfRangeOai = createOpenAiProvider({
+      apiKey: 'oa-key',
+      fetchImpl: outOfRangeFetch as unknown as typeof fetch,
+    });
+    const clampedModeA = await runModeAPipeline({
+      photoBuffer: photo,
+      provider: {
+        ...outOfRangeOai,
+        generateSurfaceWrap: (plan, buf) => mock.generateSurfaceWrap(plan, buf),
+        generateStickerSheet: (plan, buf) => mock.generateStickerSheet(plan, buf),
+      },
+    });
+    expect(clampedModeA.warnings.some((w) => /container\.topRadius/.test(w))).toBe(true);
+    expect(clampedModeA.finalSpec.container.shape).toBe('frustum');
+    if (clampedModeA.finalSpec.container.shape === 'frustum') {
+      expect(clampedModeA.finalSpec.container.topRadius).toBe(0.28);
+    }
+  });
+
+  it('upscales small images below minSide and downscales oversized images in a single resize pass', async () => {
+    const small = await makeSamplePhoto(100, 150, 200, 96, 96);
+    const upscaled = await sanitizeInputImage(small, { minSide: 256, maxSide: 1536 });
+    const upMeta = await sharp(upscaled).metadata();
+    expect(upMeta.width).toBeGreaterThanOrEqual(256);
+    expect(upMeta.height).toBeGreaterThanOrEqual(256);
+    expect(upMeta.width).toBe(288);
+    expect(upMeta.height).toBe(288);
+
+    const large = await makeSamplePhoto(100, 150, 200, 2000, 1000);
+    const downscaled = await sanitizeInputImage(large, { minSide: 256, maxSide: 1536 });
+    const downMeta = await sharp(downscaled).metadata();
+    expect(downMeta.width).toBe(1536);
+    expect(downMeta.height).toBe(768);
+  });
+
+  it('repacks sticker sheets only when component count matches expected cells and preserves detached details otherwise', async () => {
+    const cleanSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="512" height="256" viewBox="0 0 512 256">
+      <rect width="512" height="256" fill="#00FF00"/>
+      <circle cx="128" cy="128" r="64" fill="#FF8844" stroke="#1F1A17" stroke-width="8"/>
+      <circle cx="384" cy="128" r="64" fill="#4488FF" stroke="#1F1A17" stroke-width="8"/>
+    </svg>`;
+    const cleanBuf = await sharp(Buffer.from(cleanSvg)).png().toBuffer();
+    const repacked = await buildStickerSheetPng(cleanBuf, {
+      cols: 2,
+      rows: 1,
+      size: 256,
+      keyHex: '#00FF00',
+      strokePx: 0,
+    });
+    expect(repacked.repacked).toBe(true);
+    expect(repacked.cells).toHaveLength(2);
+
+    // Add a detached floating dot/sparkle in cell (1,0) -> 3 components > expected 2
+    const detachedSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="512" height="256" viewBox="0 0 512 256">
+      <rect width="512" height="256" fill="#00FF00"/>
+      <circle cx="128" cy="128" r="64" fill="#FF8844" stroke="#1F1A17" stroke-width="8"/>
+      <circle cx="370" cy="148" r="56" fill="#4488FF" stroke="#1F1A17" stroke-width="8"/>
+      <circle cx="448" cy="48" r="22" fill="#FFD43B" stroke="#1F1A17" stroke-width="6"/>
+    </svg>`;
+    const detachedBuf = await sharp(Buffer.from(detachedSvg)).png().toBuffer();
+    const fallback = await buildStickerSheetPng(detachedBuf, {
+      cols: 2,
+      rows: 1,
+      size: 256,
+      keyHex: '#00FF00',
+      strokePx: 0,
+    });
+    expect(fallback.repacked).toBe(false);
+    // Verify the detached sparkle near (224, 48) in 256x256 scaled space is still opaque (not dropped)
+    const { data, info } = await sharp(fallback.png).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+    expect(data[(48 * info.width + 224) * 4 + 3]).toBe(255);
+  });
+
+  it('forwards negativePrompt in Mode B renderPhotoPreview across DashScope, Gemini, and OpenAI', async () => {
+    const tinyPng = await sharp({
+      create: { width: 8, height: 8, channels: 4, background: { r: 200, g: 180, b: 160, alpha: 1 } },
+    })
+      .png()
+      .toBuffer();
+    const spec = (await runModeAPipeline({ photoBuffer: await makeSamplePhoto() })).finalSpec;
+    const negativePrompt = 'blurry text, extra fingers, watermark';
+
+    // DashScope
+    let dashBody: Record<string, unknown> | null = null;
+    const dash = createDashScopeProvider({
+      apiKey: 'ds-key',
+      fetchImpl: vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+        if (String(url) === 'https://oss.example/modeb.png') {
+          return new Response(new Uint8Array(tinyPng), { status: 200 });
+        }
+        dashBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        return new Response(
+          JSON.stringify({
+            output: { choices: [{ message: { content: [{ image: 'https://oss.example/modeb.png' }] } }] },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }) as unknown as typeof fetch,
+    });
+    await runModeBPreview({ imageBuffer: tinyPng, spec, provider: dash, negativePrompt });
+    expect(((dashBody as Record<string, unknown> | null)?.parameters as Record<string, unknown>)?.negative_prompt).toBe(
+      negativePrompt,
+    );
+
+    // Gemini
+    let gemBodyText = '';
+    const gem = createGeminiProvider({
+      apiKey: 'gm-key',
+      fetchImpl: vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+        gemBodyText = String(init?.body);
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              { content: { parts: [{ inlineData: { mimeType: 'image/png', data: tinyPng.toString('base64') } }] } },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }) as unknown as typeof fetch,
+    });
+    await runModeBPreview({ imageBuffer: tinyPng, spec, provider: gem, negativePrompt });
+    expect(gemBodyText).toContain(negativePrompt);
+
+    // OpenAI
+    let oaiPrompt = '';
+    const oai = createOpenAiProvider({
+      apiKey: 'oa-key',
+      fetchImpl: vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+        const form = init?.body as FormData;
+        oaiPrompt = String(form.get('prompt') ?? '');
+        return new Response(
+          JSON.stringify({ data: [{ b64_json: tinyPng.toString('base64') }] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }) as unknown as typeof fetch,
+    });
+    await runModeBPreview({ imageBuffer: tinyPng, spec, provider: oai, negativePrompt });
+    expect(oaiPrompt).toContain(negativePrompt);
   });
 });

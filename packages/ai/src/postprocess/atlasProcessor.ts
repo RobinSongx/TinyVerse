@@ -521,14 +521,17 @@ export async function buildStickerSheetPng(
   });
 
   const expected = cols * rows;
-  const topComps = findComponents(
+  const allComps = findComponents(
     full.rgba,
     info.width,
     info.height,
     Math.floor(size * size * 0.002),
-  ).slice(0, expected);
+  );
 
-  if (topComps.length === expected) {
+  // Only repack when the exact expected number of sticker islands is present so
+  // detached details (sparkles, crumbs) or smaller stickers are never dropped.
+  if (allComps.length === expected) {
+    const topComps = allComps;
     const slots = [];
     for (let r = 0; r < rows; r += 1) {
       for (let c = 0; c < cols; c += 1) {
