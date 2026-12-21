@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -8,6 +9,20 @@ const THIS_FILE = path.resolve(fileURLToPath(import.meta.url));
 
 const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts']);
 const SKIP_DIRS = new Set(['node_modules', 'dist', '.git', '.worktrees', '.superpowers', 'coverage']);
+
+const FORBIDDEN_DOM_GLOBALS = new Set([
+  'window',
+  'document',
+  'HTMLElement',
+  'HTMLCanvasElement',
+  'HTMLImageElement',
+  'SVGElement',
+  'navigator',
+  'localStorage',
+  'sessionStorage',
+  'requestAnimationFrame',
+  'createImageBitmap',
+]);
 
 function toPosix(filePath: string): string {
   return path.relative(REPO_ROOT, filePath).split(path.sep).join('/');
@@ -40,6 +55,20 @@ function listPackageJsonFiles(): string[] {
     listFiles(path.join(REPO_ROOT, dir), (filePath) => path.basename(filePath) === 'package.json'),
   );
   return [...(fs.existsSync(rootPkg) ? [rootPkg] : []), ...workspacePkgs];
+}
+
+function parseSourceFile(filePath: string, content?: string): ts.SourceFile {
+  const text = content ?? fs.readFileSync(filePath, 'utf8');
+  const ext = path.extname(filePath).toLowerCase();
+  const scriptKind =
+    ext === '.tsx'
+      ? ts.ScriptKind.TSX
+      : ext === '.jsx'
+        ? ts.ScriptKind.JSX
+        : ext === '.js' || ext === '.mjs' || ext === '.cjs'
+          ? ts.ScriptKind.JS
+          : ts.ScriptKind.TS;
+  return ts.createSourceFile(filePath, text, ts.ScriptTarget.Latest, true, scriptKind);
 }
 
 function stripCommentsKeepStrings(source: string): string {
@@ -115,120 +144,359 @@ function stripCommentsKeepStrings(source: string): string {
   return out;
 }
 
-function extractImportSpecifiers(code: string): string[] {
-  const specifiers: string[] = [];
-  const patterns = [
-    /\b(?:import|export)\s+(?:type\s+)?(?:[^;'"`]*?\s+from\s+)?['"]([^'"]+)['"]/g,
-    /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g,
-    /\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)/g,
-  ];
-  for (const pattern of patterns) {
-    pattern.lastIndex = 0;
-    let match: RegExpExecArray | null;
-    while ((match = pattern.exec(code)) !== null) {
-      specifiers.push(match[1]);
-    }
-  }
-  return specifiers;
-}
-
 function readPackageDeps(relPackageJson: string): string[] {
   const fullPath = path.join(REPO_ROOT, relPackageJson);
   if (!fs.existsSync(fullPath)) return [];
-  const manifest = JSON.parse(fs.readFileSync(fullPath, 'utf8')) as Record<string, Record<string, string> | undefined>;
+  const manifest = JSON.parse(fs.readFileSync(fullPath, 'utf8')) as Record<
+    string,
+    Record<string, string> | undefined
+  >;
   const sections = ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies'];
   return sections.flatMap((section) => Object.keys(manifest[section] ?? {}));
 }
 
-function readBraceBody(code: string, openBraceIndex: number): { body: string; endIndex: number } {
-  let depth = 0;
-  let i = openBraceIndex;
-  let quote: "'" | '"' | '`' | null = null;
+function extractImportSpecifiers(sourceFile: ts.SourceFile): string[] {
+  const specifiers: string[] = [];
 
-  while (i < code.length) {
-    const ch = code[i];
-    if (quote !== null) {
-      if (ch === '\\') {
-        i += 2;
-        continue;
+  const visit = (node: ts.Node) => {
+    if (
+      (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
+      node.moduleSpecifier &&
+      ts.isStringLiteralLike(node.moduleSpecifier)
+    ) {
+      specifiers.push(node.moduleSpecifier.text);
+    } else if (
+      ts.isImportEqualsDeclaration(node) &&
+      ts.isExternalModuleReference(node.moduleReference) &&
+      ts.isStringLiteralLike(node.moduleReference.expression)
+    ) {
+      specifiers.push(node.moduleReference.expression.text);
+    } else if (
+      ts.isImportTypeNode(node) &&
+      ts.isLiteralTypeNode(node.argument) &&
+      ts.isStringLiteralLike(node.argument.literal)
+    ) {
+      specifiers.push(node.argument.literal.text);
+    } else if (ts.isCallExpression(node) && node.arguments.length >= 1) {
+      const [firstArg] = node.arguments;
+      if (ts.isStringLiteralLike(firstArg)) {
+        const isDynamicImport = node.expression.kind === ts.SyntaxKind.ImportKeyword;
+        const isRequire = ts.isIdentifier(node.expression) && node.expression.text === 'require';
+        if (isDynamicImport || isRequire) {
+          specifiers.push(firstArg.text);
+        }
       }
-      if (ch === quote) {
-        quote = null;
-      }
-      i += 1;
-      continue;
     }
-    if (ch === "'" || ch === '"' || ch === '`') {
-      quote = ch;
-    } else if (ch === '{') {
-      depth += 1;
-    } else if (ch === '}') {
-      depth -= 1;
-      if (depth === 0) {
-        return { body: code.slice(openBraceIndex + 1, i), endIndex: i };
-      }
-    }
-    i += 1;
-  }
+    ts.forEachChild(node, visit);
+  };
 
-  return { body: code.slice(openBraceIndex + 1), endIndex: code.length };
+  visit(sourceFile);
+  return specifiers;
 }
 
-function extractStepBodies(code: string): string[] {
-  const bodies: string[] = [];
-  const seenOpenBraces = new Set<number>();
-  const blockPatterns = [
-    /(?:^|[\s;{},])(?:export\s+)?function\s+step\s*\([^)]*\)\s*(?::[^{;=]+)?\{/g,
-    /(?:^|[\s;{},])(?:(?:public|private|protected|static|async|override|readonly)\s+)*step\s*\([^)]*\)\s*(?::[^{;=]+)?\{/g,
-    /(?:^|[\s;{},.])step\s*[:=]\s*(?:async\s+)?(?:\([^)]*\)|[a-zA-Z_$][a-zA-Z0-9_$]*)\s*(?::[^=;]+)?=>\s*\{/g,
-  ];
+function getPropertyNameText(name: ts.PropertyName | undefined): string | null {
+  if (!name) return null;
+  if (ts.isIdentifier(name) || ts.isStringLiteralLike(name) || ts.isNumericLiteral(name)) {
+    return name.text;
+  }
+  return null;
+}
 
-  for (const pattern of blockPatterns) {
-    pattern.lastIndex = 0;
-    let match: RegExpExecArray | null;
-    while ((match = pattern.exec(code)) !== null) {
-      const openBraceIndex = match.index + match[0].length - 1;
-      if (seenOpenBraces.has(openBraceIndex)) continue;
-      seenOpenBraces.add(openBraceIndex);
-      const { body } = readBraceBody(code, openBraceIndex);
-      bodies.push(body);
+function unwrapExpression(expr: ts.Expression): ts.Expression {
+  let current = expr;
+  while (
+    ts.isParenthesizedExpression(current) ||
+    ts.isAsExpression(current) ||
+    ts.isTypeAssertionExpression(current) ||
+    ts.isSatisfiesExpression(current) ||
+    ts.isNonNullExpression(current)
+  ) {
+    current = current.expression;
+  }
+  return current;
+}
+
+function isStepFunctionTarget(expr: ts.Expression): boolean {
+  const unwrapped = unwrapExpression(expr);
+  if (ts.isIdentifier(unwrapped)) {
+    return unwrapped.text === 'step';
+  }
+  if (ts.isPropertyAccessExpression(unwrapped)) {
+    return unwrapped.name.text === 'step';
+  }
+  if (ts.isElementAccessExpression(unwrapped) && ts.isStringLiteralLike(unwrapped.argumentExpression)) {
+    return unwrapped.argumentExpression.text === 'step';
+  }
+  return false;
+}
+
+function isGlobalThisExpression(expr: ts.Expression): boolean {
+  return ts.isIdentifier(expr) && expr.text === 'globalThis';
+}
+
+function isNonGlobalIdentifierPosition(node: ts.Identifier): boolean {
+  const parent = node.parent;
+  if (!parent) return false;
+
+  if (ts.isPropertyAccessExpression(parent) && parent.name === node) return true;
+  if (ts.isPropertyAssignment(parent) && parent.name === node) return true;
+  if (ts.isPropertySignature(parent) && parent.name === node) return true;
+  if (ts.isPropertyDeclaration(parent) && parent.name === node) return true;
+  if (ts.isMethodDeclaration(parent) && parent.name === node) return true;
+  if (ts.isMethodSignature(parent) && parent.name === node) return true;
+  if (ts.isGetAccessorDeclaration(parent) && parent.name === node) return true;
+  if (ts.isSetAccessorDeclaration(parent) && parent.name === node) return true;
+  if (ts.isEnumMember(parent) && parent.name === node) return true;
+  if (ts.isParameter(parent) && parent.name === node) return true;
+  if (ts.isVariableDeclaration(parent) && parent.name === node) return true;
+  if (ts.isFunctionDeclaration(parent) && parent.name === node) return true;
+  if (ts.isFunctionExpression(parent) && parent.name === node) return true;
+  if (ts.isClassDeclaration(parent) && parent.name === node) return true;
+  if (ts.isClassExpression(parent) && parent.name === node) return true;
+  if (ts.isInterfaceDeclaration(parent) && parent.name === node) return true;
+  if (ts.isTypeAliasDeclaration(parent) && parent.name === node) return true;
+  if (ts.isTypeParameterDeclaration(parent) && parent.name === node) return true;
+  if (ts.isEnumDeclaration(parent) && parent.name === node) return true;
+  if (ts.isModuleDeclaration(parent) && parent.name === node) return true;
+  if (ts.isLabeledStatement(parent) && parent.label === node) return true;
+  if (ts.isBreakOrContinueStatement(parent) && parent.label === node) return true;
+  if (ts.isBindingElement(parent) && (parent.name === node || parent.propertyName === node)) return true;
+  if (ts.isImportSpecifier(parent) && (parent.name === node || parent.propertyName === node)) return true;
+  if (ts.isExportSpecifier(parent) && (parent.name === node || parent.propertyName === node)) return true;
+  if (ts.isImportClause(parent) && parent.name === node) return true;
+  if (ts.isNamespaceImport(parent) && parent.name === node) return true;
+  if (ts.isNamespaceExport(parent) && parent.name === node) return true;
+  if (ts.isImportEqualsDeclaration(parent) && parent.name === node) return true;
+  if (ts.isQualifiedName(parent) && parent.right === node) return true;
+  if (ts.isJsxAttribute(parent) && parent.name === node) return true;
+
+  return false;
+}
+
+function collectBindingNames(name: ts.BindingName, target: Set<string>): void {
+  if (ts.isIdentifier(name)) {
+    target.add(name.text);
+    return;
+  }
+  for (const element of name.elements) {
+    if (ts.isBindingElement(element)) {
+      collectBindingNames(element.name, target);
+    }
+  }
+}
+
+function collectLocalValueBindings(container: ts.Node): Set<string> {
+  const bindings = new Set<string>();
+
+  if (ts.isFunctionLike(container)) {
+    for (const param of container.parameters) {
+      collectBindingNames(param.name, bindings);
+    }
+    if (ts.isFunctionExpression(container) && container.name) {
+      bindings.add(container.name.text);
     }
   }
 
-  const conciseArrowPattern =
-    /(?:^|[\s;{},.])step\s*[:=]\s*(?:async\s+)?(?:\([^)]*\)|[a-zA-Z_$][a-zA-Z0-9_$]*)\s*(?::[^=;]+)?=>\s*(?!\{)([^;,\n}]+)/g;
-  let arrowMatch: RegExpExecArray | null;
-  while ((arrowMatch = conciseArrowPattern.exec(code)) !== null) {
-    bodies.push(arrowMatch[1]);
+  const scanStatements = (statements: ts.NodeArray<ts.Statement>) => {
+    for (const stmt of statements) {
+      if (ts.isVariableStatement(stmt)) {
+        for (const decl of stmt.declarationList.declarations) {
+          collectBindingNames(decl.name, bindings);
+        }
+      } else if (ts.isFunctionDeclaration(stmt) && stmt.name) {
+        bindings.add(stmt.name.text);
+      } else if (ts.isClassDeclaration(stmt) && stmt.name) {
+        bindings.add(stmt.name.text);
+      } else if (ts.isImportDeclaration(stmt) && stmt.importClause) {
+        if (stmt.importClause.name) bindings.add(stmt.importClause.name.text);
+        const named = stmt.importClause.namedBindings;
+        if (named && ts.isNamespaceImport(named)) bindings.add(named.name.text);
+        if (named && ts.isNamedImports(named)) {
+          for (const spec of named.elements) bindings.add(spec.name.text);
+        }
+      }
+    }
+  };
+
+  if (ts.isSourceFile(container) || ts.isBlock(container)) {
+    scanStatements(container.statements);
+  }
+  if (ts.isCatchClause(container) && container.variableDeclaration) {
+    collectBindingNames(container.variableDeclaration.name, bindings);
   }
 
+  return bindings;
+}
+
+function isInsideTypeNode(node: ts.Node): boolean {
+  let current: ts.Node | undefined = node.parent;
+  while (current) {
+    if (ts.isTypeNode(current) || ts.isInterfaceDeclaration(current) || ts.isTypeAliasDeclaration(current)) {
+      return true;
+    }
+    current = current.parent;
+  }
+  return false;
+}
+
+function findForbiddenDomGlobals(sourceFile: ts.SourceFile): string[] {
+  const hits: string[] = [];
+
+  const visit = (node: ts.Node, scopeBindings: Set<string>) => {
+    let nextScope = scopeBindings;
+    if (ts.isSourceFile(node) || ts.isBlock(node) || ts.isFunctionLike(node) || ts.isCatchClause(node)) {
+      const local = collectLocalValueBindings(node);
+      if (local.size > 0) {
+        nextScope = new Set(scopeBindings);
+        for (const name of local) nextScope.add(name);
+      }
+    }
+
+    if (
+      ts.isPropertyAccessExpression(node) &&
+      isGlobalThisExpression(node.expression) &&
+      FORBIDDEN_DOM_GLOBALS.has(node.name.text)
+    ) {
+      hits.push(`globalThis.${node.name.text}`);
+    } else if (
+      ts.isElementAccessExpression(node) &&
+      isGlobalThisExpression(node.expression) &&
+      ts.isStringLiteralLike(node.argumentExpression) &&
+      FORBIDDEN_DOM_GLOBALS.has(node.argumentExpression.text)
+    ) {
+      hits.push(`globalThis.${node.argumentExpression.text}`);
+    } else if (
+      ts.isIdentifier(node) &&
+      FORBIDDEN_DOM_GLOBALS.has(node.text) &&
+      !isNonGlobalIdentifierPosition(node)
+    ) {
+      if (isInsideTypeNode(node) || !nextScope.has(node.text)) {
+        hits.push(node.text);
+      }
+    }
+
+    ts.forEachChild(node, (child) => visit(child, nextScope));
+  };
+
+  visit(sourceFile, new Set());
+  return [...new Set(hits)];
+}
+
+function getWallClockCallLabel(node: ts.CallExpression): string | null {
+  const expr = unwrapExpression(node.expression);
+  if (ts.isPropertyAccessExpression(expr)) {
+    const member = expr.name.text;
+    if (member !== 'now') return null;
+    const target = unwrapExpression(expr.expression);
+    if (ts.isIdentifier(target) && (target.text === 'Date' || target.text === 'performance')) {
+      return `${target.text}.now(`;
+    }
+    if (
+      ts.isPropertyAccessExpression(target) &&
+      isGlobalThisExpression(target.expression) &&
+      (target.name.text === 'Date' || target.name.text === 'performance')
+    ) {
+      return `globalThis.${target.name.text}.now(`;
+    }
+  } else if (
+    ts.isElementAccessExpression(expr) &&
+    ts.isStringLiteralLike(expr.argumentExpression) &&
+    expr.argumentExpression.text === 'now'
+  ) {
+    const target = unwrapExpression(expr.expression);
+    if (ts.isIdentifier(target) && (target.text === 'Date' || target.text === 'performance')) {
+      return `${target.text}['now'](`;
+    }
+  }
+  return null;
+}
+
+function extractStepFunctionBodies(sourceFile: ts.SourceFile): ts.ConciseBody[] {
+  const bodies: ts.ConciseBody[] = [];
+
+  const pushIfFunction = (expr: ts.Expression | undefined) => {
+    if (!expr) return;
+    const unwrapped = unwrapExpression(expr);
+    if (ts.isArrowFunction(unwrapped) || ts.isFunctionExpression(unwrapped)) {
+      bodies.push(unwrapped.body);
+    }
+  };
+
+  const visit = (node: ts.Node) => {
+    if (ts.isFunctionDeclaration(node) && node.name?.text === 'step' && node.body) {
+      bodies.push(node.body);
+    } else if (ts.isMethodDeclaration(node) && getPropertyNameText(node.name) === 'step' && node.body) {
+      bodies.push(node.body);
+    } else if (ts.isPropertyDeclaration(node) && getPropertyNameText(node.name) === 'step') {
+      pushIfFunction(node.initializer);
+    } else if (ts.isPropertyAssignment(node) && getPropertyNameText(node.name) === 'step') {
+      pushIfFunction(node.initializer);
+    } else if (
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      node.name.text === 'step'
+    ) {
+      pushIfFunction(node.initializer);
+    } else if (
+      ts.isBinaryExpression(node) &&
+      node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      isStepFunctionTarget(node.left)
+    ) {
+      pushIfFunction(node.right);
+    }
+
+    ts.forEachChild(node, visit);
+  };
+
+  visit(sourceFile);
   return bodies;
+}
+
+function findWallClockReadsInStepBodies(sourceFile: ts.SourceFile): string[] {
+  const reportedCallPositions = new Set<number>();
+  const hits: string[] = [];
+
+  for (const body of extractStepFunctionBodies(sourceFile)) {
+    const visit = (node: ts.Node) => {
+      if (ts.isCallExpression(node)) {
+        const label = getWallClockCallLabel(node);
+        if (label && !reportedCallPositions.has(node.getStart(sourceFile))) {
+          reportedCallPositions.add(node.getStart(sourceFile));
+          hits.push(label);
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(body);
+  }
+
+  return hits;
 }
 
 describe('TinyVerse architecture boundary guard', () => {
   it('forbids DOM, React, and Three.js imports inside packages/schema', () => {
     const violations: string[] = [];
-    const forbiddenDepPattern = /^(?:react|react-dom|@types\/react|@types\/react-dom|three|@types\/three|@tinyverse\/engine|@tinyverse\/elements|@tinyverse\/kit-)/;
+    const forbiddenDepPattern =
+      /^(?:react|react-dom|@types\/react|@types\/react-dom|three|@types\/three|@tinyverse\/engine|@tinyverse\/elements|@tinyverse\/kit-)/;
     for (const dep of readPackageDeps('packages/schema/package.json')) {
       if (forbiddenDepPattern.test(dep)) {
         violations.push(`packages/schema/package.json: forbidden dependency "${dep}"`);
       }
     }
 
-    const forbiddenImportPattern = /^(?:react|react-dom|three|@tinyverse\/engine|@tinyverse\/elements|@tinyverse\/kit-)(?:\/|$)/;
-    const forbiddenDomGlobalPattern = /\b(?:window|document|HTMLElement|HTMLCanvasElement|HTMLImageElement|SVGElement|navigator|localStorage|sessionStorage|requestAnimationFrame|createImageBitmap)\b/;
+    const forbiddenImportPattern =
+      /^(?:react|react-dom|three|@tinyverse\/engine|@tinyverse\/elements|@tinyverse\/kit-)(?:\/|$)/;
 
     for (const file of listSourceFiles('packages/schema/src')) {
-      const code = stripCommentsKeepStrings(fs.readFileSync(file, 'utf8'));
+      const sourceFile = parseSourceFile(file);
       const rel = toPosix(file);
-      for (const spec of extractImportSpecifiers(code)) {
+      for (const spec of extractImportSpecifiers(sourceFile)) {
         if (forbiddenImportPattern.test(spec)) {
           violations.push(`${rel}: forbidden import "${spec}"`);
         }
       }
-      const domMatch = code.match(forbiddenDomGlobalPattern);
-      if (domMatch) {
-        violations.push(`${rel}: forbidden DOM global "${domMatch[0]}"`);
+      for (const domGlobal of findForbiddenDomGlobals(sourceFile)) {
+        violations.push(`${rel}: forbidden DOM global "${domGlobal}"`);
       }
     }
 
@@ -237,18 +505,20 @@ describe('TinyVerse architecture boundary guard', () => {
 
   it('forbids React, kits/*, and apps/* imports inside packages/engine', () => {
     const violations: string[] = [];
-    const forbiddenDepPattern = /^(?:react|react-dom|@types\/react|@types\/react-dom|@tinyverse\/kit-|@tinyverse\/studio)/;
+    const forbiddenDepPattern =
+      /^(?:react|react-dom|@types\/react|@types\/react-dom|@tinyverse\/kit-|@tinyverse\/studio)/;
     for (const dep of readPackageDeps('packages/engine/package.json')) {
       if (forbiddenDepPattern.test(dep)) {
         violations.push(`packages/engine/package.json: forbidden dependency "${dep}"`);
       }
     }
 
-    const forbiddenImportPattern = /^(?:react|react-dom|@tinyverse\/kit-|@tinyverse\/studio)(?:\/|$)|(?:^|\/)(?:kits|apps)\//;
+    const forbiddenImportPattern =
+      /^(?:react|react-dom|@tinyverse\/kit-|@tinyverse\/studio)(?:\/|$)|(?:^|\/)(?:kits|apps)\//;
     for (const file of listSourceFiles('packages/engine/src')) {
-      const code = stripCommentsKeepStrings(fs.readFileSync(file, 'utf8'));
+      const sourceFile = parseSourceFile(file);
       const rel = toPosix(file);
-      for (const spec of extractImportSpecifiers(code)) {
+      for (const spec of extractImportSpecifiers(sourceFile)) {
         if (forbiddenImportPattern.test(spec)) {
           violations.push(`${rel}: forbidden import "${spec}"`);
         }
@@ -268,14 +538,16 @@ describe('TinyVerse architecture boundary guard', () => {
 
     for (const file of allFiles) {
       const rel = toPosix(file);
-      const code = stripCommentsKeepStrings(fs.readFileSync(file, 'utf8'));
+      const sourceFile = parseSourceFile(file);
       const insideMaterials = rel.startsWith('packages/engine/src/materials/');
       const insideEngineSrc = rel.startsWith('packages/engine/src/');
 
-      for (const spec of extractImportSpecifiers(code)) {
+      for (const spec of extractImportSpecifiers(sourceFile)) {
         if (spec === 'three/tsl' || spec.startsWith('three/tsl/')) {
           if (!insideMaterials) {
-            violations.push(`${rel}: "three/tsl" must only be imported inside packages/engine/src/materials/`);
+            violations.push(
+              `${rel}: "three/tsl" must only be imported inside packages/engine/src/materials/`,
+            );
           }
         }
         if (!insideEngineSrc && /engine\/src\/materials(?:\/|$)/.test(spec)) {
@@ -319,16 +591,12 @@ describe('TinyVerse architecture boundary guard', () => {
 
   it('forbids wall-clock reads inside deterministic step(dtSeconds) methods', () => {
     const violations: string[] = [];
-    const wallClockPattern = /\b(?:Date|performance)\.now\s*\(/;
 
     for (const file of listSourceFiles('packages/engine/src')) {
       const rel = toPosix(file);
-      const code = stripCommentsKeepStrings(fs.readFileSync(file, 'utf8'));
-      for (const body of extractStepBodies(code)) {
-        const match = body.match(wallClockPattern);
-        if (match) {
-          violations.push(`${rel}: forbidden wall-clock read "${match[0]}" inside step(...)`);
-        }
+      const sourceFile = parseSourceFile(file);
+      for (const callLabel of findWallClockReadsInStepBodies(sourceFile)) {
+        violations.push(`${rel}: forbidden wall-clock read "${callLabel}" inside step(...)`);
       }
     }
 
