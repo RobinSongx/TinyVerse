@@ -1,0 +1,26 @@
+{
+  "name": "@tinyverse/engine",
+  "version": "0.1.0",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./cutout": "./src/cutout/index.ts",
+    "./export": "./src/export/index.ts",
+    "./styles/toon": "./src/styles/toon/index.ts",
+    "./styles/studio": "./src/styles/studio/index.ts",
+    "./addons/street": "./src/addons/street/index.ts",
+    "./addons/editor": "./src/addons/editor/index.ts"
+  },
+  "dependencies": {
+    "@tinyverse/schema": "^0.1.0",
+    "d3-contour": "^4.0.2",
+    "mediabunny": "^1.66.8",
+    "simplify-js": "^1.2.4",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@types/d3-contour": "^3.0.6",
+    "@types/three": "^0.187.0"
+  }
+}

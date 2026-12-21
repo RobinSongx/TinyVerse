@@ -1,0 +1,35 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "useDefineForClassFields": true,
+    "module": "ESNext",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "skipLibCheck": true,
+    "moduleResolution": "Bundler",
+    "allowImportingTsExtensions": true,
+    "isolatedModules": true,
+    "moduleDetection": "force",
+    "noEmit": true,
+    "jsx": "react-jsx",
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true,
+    "baseUrl": ".",
+    "paths": {
+      "@tinyverse/schema": ["packages/schema/src/index.ts"],
+      "@tinyverse/engine": ["packages/engine/src/index.ts"],
+      "@tinyverse/engine/cutout": ["packages/engine/src/cutout/index.ts"],
+      "@tinyverse/engine/export": ["packages/engine/src/export/index.ts"],
+      "@tinyverse/engine/styles/toon": ["packages/engine/src/styles/toon/index.ts"],
+      "@tinyverse/engine/styles/studio": ["packages/engine/src/styles/studio/index.ts"],
+      "@tinyverse/engine/addons/street": ["packages/engine/src/addons/street/index.ts"],
+      "@tinyverse/engine/addons/editor": ["packages/engine/src/addons/editor/index.ts"],
+      "@tinyverse/ai": ["packages/ai/src/index.ts"],
+      "@tinyverse/elements": ["packages/elements/src/index.ts"],
+      "@tinyverse/elements/react": ["packages/elements/src/react.tsx"],
+      "@tinyverse/kit-drink": ["kits/drink-kit/src/index.ts"],
+      "@tinyverse/kit-box": ["kits/box-kit/src/index.ts"]
+    }
+  }
+}

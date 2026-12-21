@@ -1,0 +1,22 @@
+{
+  "name": "@tinyverse/studio",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "dependencies": {
+    "@tinyverse/elements": "^0.1.0",
+    "@tinyverse/engine": "^0.1.0",
+    "@tinyverse/kit-box": "^0.1.0",
+    "@tinyverse/kit-drink": "^0.1.0",
+    "@tinyverse/schema": "^0.1.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "vite": "^6.0.5"
+  }
+}

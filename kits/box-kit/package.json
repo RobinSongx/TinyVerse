@@ -1,0 +1,17 @@
+{
+  "name": "@tinyverse/kit-box",
+  "version": "0.1.0",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@tinyverse/engine": "^0.1.0",
+    "@tinyverse/schema": "^0.1.0",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.187.0"
+  }
+}

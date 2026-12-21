@@ -1,0 +1,13 @@
+{
+  "name": "@tinyverse/ai",
+  "version": "0.1.0",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@tinyverse/schema": "^0.1.0",
+    "sharp": "^0.33.5"
+  }
+}
