@@ -252,7 +252,6 @@ export async function exportShowcaseVideo(
     () => engine.captureViewState(),
     (saved) => {
       engine.restoreViewState(saved);
-      engine.setRenderPaused(false);
       try {
         engine.renderOnce();
       } catch {

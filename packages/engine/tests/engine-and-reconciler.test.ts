@@ -548,18 +548,21 @@ describe('TinyVerseEngine runtime dirty-channel routing & export hooks', () => {
     engine.setWindSpeed(6, true);
     engine.setViewportSize(640, 480, 1.5);
     engine.setBackdropVisible(true);
+    engine.setRenderPaused(true);
 
     const saved = engine.captureViewState();
     expect(saved.width).toBe(640);
     expect(saved.height).toBe(480);
     expect(saved.pixelRatio).toBe(1.5);
     expect(saved.backdropVisible).toBe(true);
+    expect(saved.renderPaused).toBe(true);
     expect(saved.mood).toBe('day');
     expect(saved.weather).toBe('clear');
 
     engine.setViewportSize(1024, 1024, 1);
     engine.setCameraPose({ azimuthRad: Math.PI, elevationRad: 0.35, zoom: 1.4 });
     engine.setBackdropVisible(false);
+    engine.setRenderPaused(false);
     engine.setMood('night', true);
     engine.setWeather('snow', true);
     engine.setWindSpeed(28, true);
@@ -570,6 +573,7 @@ describe('TinyVerseEngine runtime dirty-channel routing & export hooks', () => {
     const altered = engine.captureViewState();
     expect(altered.width).toBe(1024);
     expect(altered.backdropVisible).toBe(false);
+    expect(altered.renderPaused).toBe(false);
     expect(altered.cameraZoom).toBeCloseTo(1.4, 5);
     expect(altered.mood).toBe('night');
 
@@ -579,6 +583,7 @@ describe('TinyVerseEngine runtime dirty-channel routing & export hooks', () => {
     expect(restored.height).toBe(480);
     expect(restored.pixelRatio).toBe(1.5);
     expect(restored.backdropVisible).toBe(true);
+    expect(restored.renderPaused).toBe(true);
     expect(restored.mood).toBe('day');
     expect(restored.weather).toBe('clear');
     expect(restored.windSpeedKmh).toBe(6);

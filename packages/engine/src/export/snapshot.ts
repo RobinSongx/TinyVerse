@@ -117,6 +117,7 @@ export async function renderSnapshot(
     () => engine.captureViewState(),
     (saved) => restoreEngineAfterSnapshot(engine, saved),
     async () => {
+      engine.setRenderPaused(true);
       applySnapshotSetup(engine, options);
       engine.renderOnce();
       return captureCanvasBlob(canvas, mimeType, options.quality);
@@ -148,6 +149,7 @@ export async function renderMoodPack(
     () => engine.captureViewState(),
     (saved) => restoreEngineAfterSnapshot(engine, saved),
     async () => {
+      engine.setRenderPaused(true);
       applySnapshotSetup(engine, options);
       const pack: Partial<Record<MoodId, Blob>> = {};
       for (const mood of moods) {

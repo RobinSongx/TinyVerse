@@ -62,11 +62,11 @@ export function useTinyVerseEngine(
 
   const onReadyRef = useRef(onReady);
   const onErrorRef = useRef(onError);
+  const moodRef = useRef(mood);
+  const weatherRef = useRef(weather);
+  const windSpeedRef = useRef(windSpeedKmh);
   const initialOptionsRef = useRef({
     spec,
-    mood,
-    weather,
-    windSpeedKmh,
     autoStart,
     forceWebGL,
     pixelRatioCap,
@@ -82,6 +82,9 @@ export function useTinyVerseEngine(
 
   onReadyRef.current = onReady;
   onErrorRef.current = onError;
+  moodRef.current = mood;
+  weatherRef.current = weather;
+  windSpeedRef.current = windSpeedKmh;
 
   useEffect(() => {
     const host = containerRef.current;
@@ -128,10 +131,10 @@ export function useTinyVerseEngine(
             return;
           }
         }
-        if (initOpts.mood) instance.setMood(initOpts.mood, true);
-        if (initOpts.weather) instance.setWeather(initOpts.weather, true);
-        if (initOpts.windSpeedKmh !== undefined) {
-          instance.setWindSpeed(initOpts.windSpeedKmh, true);
+        if (moodRef.current !== undefined) instance.setMood(moodRef.current, true);
+        if (weatherRef.current !== undefined) instance.setWeather(weatherRef.current, true);
+        if (windSpeedRef.current !== undefined) {
+          instance.setWindSpeed(windSpeedRef.current, true);
         }
         if (initOpts.autoStart) instance.start();
         setBackend(resolvedBackend);

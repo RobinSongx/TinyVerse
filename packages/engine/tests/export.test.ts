@@ -87,6 +87,7 @@ function makeViewState(overrides: Partial<EngineViewState> = {}): EngineViewStat
     frustumHalf: 0.64,
     cameraTarget: [0.1, 0.27, -0.05],
     autoRotate: true,
+    renderPaused: false,
     ...overrides,
   };
 }
@@ -98,7 +99,6 @@ function createFakeEngine(options: {
   toBlobImpl?: (cb: BlobCallback, type?: string, quality?: number) => void;
 } = {}) {
   let state = makeViewState(options.initialState);
-  let paused = false;
 
   const canvas =
     options.canvas !== undefined
@@ -141,7 +141,7 @@ function createFakeEngine(options: {
       if (pose.zoom !== undefined) state.cameraZoom = pose.zoom;
     }),
     setRenderPaused: vi.fn((next: boolean) => {
-      paused = next;
+      state.renderPaused = next;
     }),
     step: vi.fn(),
     renderOnce: vi.fn(),
@@ -161,7 +161,7 @@ function createFakeEngine(options: {
     canvas,
     calls,
     getState: () => structuredClone(state),
-    isPaused: () => paused,
+    isPaused: () => state.renderPaused,
   };
 }
 
@@ -373,6 +373,64 @@ describe('renderSnapshot & renderMoodPack', () => {
     expect(fake.calls.restoreViewState).toHaveBeenCalledTimes(1);
     expect(fake.getState()).toEqual(initial);
   });
+
+  it('pauses live RAF during renderSnapshot and restores prior renderPaused state (running and paused)', async () => {
+    const runningPausedSamples: boolean[] = [];
+    const runningFake = createFakeEngine({
+      initialState: makeViewState({ renderPaused: false }),
+      toBlobImpl: (cb, type) => {
+        runningPausedSamples.push(runningFake.isPaused());
+        cb(new Blob(['snap'], { type: type ?? 'image/png' }));
+      },
+    });
+    await renderSnapshot(runningFake.engine, { mood: 'day' });
+    expect(runningPausedSamples).toEqual([true]);
+    expect(runningFake.isPaused()).toBe(false);
+
+    const pausedSamples: boolean[] = [];
+    const pausedFake = createFakeEngine({
+      initialState: makeViewState({ renderPaused: true }),
+      toBlobImpl: (cb, type) => {
+        pausedSamples.push(pausedFake.isPaused());
+        cb(new Blob(['snap'], { type: type ?? 'image/png' }));
+      },
+    });
+    await renderSnapshot(pausedFake.engine, { mood: 'night' });
+    expect(pausedSamples).toEqual([true]);
+    expect(pausedFake.isPaused()).toBe(true);
+  });
+
+  it('pauses live RAF across all 3 moods in renderMoodPack and restores prior renderPaused even on failure', async () => {
+    const samples: boolean[] = [];
+    const runningFake = createFakeEngine({
+      initialState: makeViewState({ renderPaused: false }),
+      toBlobImpl: (cb, type) => {
+        samples.push(runningFake.isPaused());
+        cb(new Blob(['snap'], { type: type ?? 'image/png' }));
+      },
+    });
+    await renderMoodPack(runningFake.engine);
+    expect(samples).toEqual([true, true, true]);
+    expect(runningFake.isPaused()).toBe(false);
+
+    let count = 0;
+    const pausedSamples: boolean[] = [];
+    const pausedFake = createFakeEngine({
+      initialState: makeViewState({ renderPaused: true }),
+      toBlobImpl: (cb, type) => {
+        count += 1;
+        pausedSamples.push(pausedFake.isPaused());
+        if (count === 2) {
+          cb(null);
+          return;
+        }
+        cb(new Blob(['snap'], { type: type ?? 'image/png' }));
+      },
+    });
+    await expect(renderMoodPack(pausedFake.engine)).rejects.toThrow(/toBlob returned null/i);
+    expect(pausedSamples).toEqual([true, true]);
+    expect(pausedFake.isPaused()).toBe(true);
+  });
 });
 
 describe('computeShowcaseFrameState & video presets', () => {
@@ -452,7 +510,8 @@ describe('exportShowcaseVideo', () => {
     ).rejects.toThrow(/VideoEncoder/i);
 
     expect(fake.calls.restoreViewState).toHaveBeenCalledTimes(1);
-    expect(fake.calls.setRenderPaused).toHaveBeenLastCalledWith(false);
+    expect(fake.calls.setRenderPaused).toHaveBeenCalledWith(true);
+    expect(fake.isPaused()).toBe(false);
     expect(fake.getState()).toEqual(initial);
   });
 
@@ -474,7 +533,7 @@ describe('exportShowcaseVideo', () => {
     expect(fake.calls.setViewportSize).toHaveBeenCalledWith(1080, 1920, 1);
     expect(fake.calls.setBackdropVisible).toHaveBeenCalledWith(true);
     expect(fake.calls.setRenderPaused).toHaveBeenNthCalledWith(1, true);
-    expect(fake.calls.setRenderPaused).toHaveBeenLastCalledWith(false);
+    expect(fake.isPaused()).toBe(false);
     expect(fake.calls.step).toHaveBeenCalledTimes(5);
     expect(fake.calls.step).toHaveBeenCalledWith(0.2);
     expect(mediabunnyMocks.addVideoTrack).toHaveBeenCalledTimes(1);
@@ -484,6 +543,23 @@ describe('exportShowcaseVideo', () => {
     expect(mediabunnyMocks.finalize).toHaveBeenCalledTimes(1);
     expect(progress).toEqual([0.2, 0.4, 0.6, 0.8, 1]);
     expect(fake.calls.restoreViewState).toHaveBeenCalledTimes(1);
+    expect(fake.getState()).toEqual(initial);
+  });
+
+  it('preserves renderPaused=true when engine was already paused before exportShowcaseVideo', async () => {
+    vi.stubGlobal('VideoEncoder', class FakeVideoEncoder {});
+    const initial = makeViewState({ renderPaused: true });
+    const fake = createFakeEngine({ initialState: initial });
+
+    await exportShowcaseVideo(fake.engine, { aspect: '3:4', durationSec: 1, fps: 2 });
+    expect(fake.isPaused()).toBe(true);
+    expect(fake.getState()).toEqual(initial);
+
+    vi.stubGlobal('VideoEncoder', undefined);
+    await expect(
+      exportShowcaseVideo(fake.engine, { aspect: '3:4', durationSec: 1, fps: 2 }),
+    ).rejects.toThrow(/VideoEncoder/i);
+    expect(fake.isPaused()).toBe(true);
     expect(fake.getState()).toEqual(initial);
   });
 
@@ -501,7 +577,7 @@ describe('exportShowcaseVideo', () => {
 
     expect(mediabunnyMocks.cancel).toHaveBeenCalledTimes(1);
     expect(fake.calls.restoreViewState).toHaveBeenCalledTimes(1);
-    expect(fake.calls.setRenderPaused).toHaveBeenLastCalledWith(false);
+    expect(fake.isPaused()).toBe(false);
     expect(fake.getState()).toEqual(initial);
   });
 });

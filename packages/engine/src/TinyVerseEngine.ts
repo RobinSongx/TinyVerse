@@ -271,6 +271,7 @@ export interface EngineViewState {
   frustumHalf: number;
   cameraTarget: [number, number, number];
   autoRotate: boolean;
+  renderPaused: boolean;
 }
 
 export interface EngineStats {
@@ -1885,6 +1886,7 @@ export function createTinyVerseEngine(
       frustumHalf,
       cameraTarget: [target.x, target.y, target.z],
       autoRotate: controlsBridge?.getAutoRotate() ?? false,
+      renderPaused,
     };
   };
 
@@ -1908,6 +1910,7 @@ export function createTinyVerseEngine(
     setMood(state.mood, true);
     setWeather(state.weather, true);
     setWindSpeed(state.windSpeedKmh, true);
+    setRenderPaused(state.renderPaused);
   };
 
   const setCameraPose = (pose: {

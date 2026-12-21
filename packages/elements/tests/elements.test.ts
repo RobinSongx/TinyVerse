@@ -357,4 +357,117 @@ describe('@tinyverse/elements/react wrapper', () => {
     expect(markup).toContain('viewer-shell');
     expect(markup).toContain('TinyVerse 3D scene');
   });
+
+  it('preserves reactive mood, weather, and windSpeedKmh updates made while init() and loadSpec() are pending', async () => {
+    let resolveInit!: (backend: 'webgpu') => void;
+    let resolveLoadSpec!: () => void;
+    engineMocks.init.mockImplementationOnce(
+      () =>
+        new Promise<'webgpu'>((resolve) => {
+          resolveInit = resolve;
+        }),
+    );
+    engineMocks.loadSpec.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveLoadSpec = resolve;
+        }),
+    );
+
+    const refs: Array<{ current: unknown }> = [];
+    const states: unknown[] = [];
+    const effectDeps: Array<unknown[] | undefined> = [];
+    const effectCleanups: Array<(() => void) | undefined> = [];
+    let pendingEffects: Array<{ idx: number; fn: () => void | (() => void); deps?: unknown[] }> = [];
+    let refCursor = 0;
+    let stateCursor = 0;
+    let effectCursor = 0;
+
+    const fakeReact = {
+      useRef<T>(initial: T) {
+        const idx = refCursor++;
+        if (!(idx in refs)) refs[idx] = { current: initial };
+        return refs[idx] as { current: T };
+      },
+      useState<T>(initial: T) {
+        const idx = stateCursor++;
+        if (!(idx in states)) states[idx] = initial;
+        const setState = (next: T) => {
+          states[idx] = next;
+        };
+        return [states[idx] as T, setState] as const;
+      },
+      useEffect(fn: () => void | (() => void), deps?: unknown[]) {
+        const idx = effectCursor++;
+        const prevDeps = effectDeps[idx];
+        const changed =
+          !deps ||
+          !prevDeps ||
+          deps.length !== prevDeps.length ||
+          deps.some((d, i) => !Object.is(d, prevDeps[i]));
+        if (changed) {
+          pendingEffects.push({ idx, fn, deps });
+        }
+      },
+    };
+
+    vi.resetModules();
+    vi.doMock('react', () => fakeReact);
+    try {
+      const { useTinyVerseEngine } = await import('@tinyverse/elements/react');
+      const spec = makeSampleSpec();
+      const fakeHost = {} as HTMLDivElement;
+
+      const renderAndFlush = (props: Parameters<typeof useTinyVerseEngine>[0]) => {
+        refCursor = 0;
+        stateCursor = 0;
+        effectCursor = 0;
+        pendingEffects = [];
+        const result = useTinyVerseEngine(props);
+        if (result.containerRef.current === null) {
+          result.containerRef.current = fakeHost;
+        }
+        const toRun = pendingEffects;
+        pendingEffects = [];
+        for (const eff of toRun) {
+          effectCleanups[eff.idx]?.();
+          effectDeps[eff.idx] = eff.deps;
+          const cleanup = eff.fn();
+          effectCleanups[eff.idx] = typeof cleanup === 'function' ? cleanup : undefined;
+        }
+        return result;
+      };
+
+      // Initial mount with day / clear / 5 km/h
+      renderAndFlush({ spec, mood: 'day', weather: 'clear', windSpeedKmh: 5 });
+      // Second render flushes effects that read the newly set engine state
+      renderAndFlush({ spec, mood: 'day', weather: 'clear', windSpeedKmh: 5 });
+
+      // Update props while init() is still pending
+      renderAndFlush({ spec, mood: 'night', weather: 'snow', windSpeedKmh: 28 });
+
+      expect(engineMocks.setMood).toHaveBeenLastCalledWith('night');
+      expect(engineMocks.setWeather).toHaveBeenLastCalledWith('snow');
+      expect(engineMocks.setWindSpeed).toHaveBeenLastCalledWith(28);
+
+      // Now resolve init() and loadSpec()
+      resolveInit('webgpu');
+      await Promise.resolve();
+      await Promise.resolve();
+      resolveLoadSpec();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(engineMocks.setMood).toHaveBeenLastCalledWith('night', true);
+      expect(engineMocks.setWeather).toHaveBeenLastCalledWith('snow', true);
+      expect(engineMocks.setWindSpeed).toHaveBeenLastCalledWith(28, true);
+
+      // Cleanup on unmount
+      for (const cleanup of effectCleanups) cleanup?.();
+      expect(engineMocks.dispose).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.doUnmock('react');
+    }
+  });
 });
