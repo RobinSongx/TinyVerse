@@ -979,6 +979,7 @@ export function createTinyVerseEngine(
       assetResolver,
       textures: surfaceMaps,
       metrics,
+      palette: spec.palette,
       registerTexture: (tex) => ownedTextures.push(tex),
       registerSignboardTarget: (target, surfaceId = 'signboard') => {
         if (!target.name) {

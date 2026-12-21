@@ -5,6 +5,7 @@ import {
   createSharedOutlineMaterial,
   type EngineBuildContext,
   type EngineTopperFactory,
+  type PaletteRole,
 } from '@tinyverse/engine';
 import type { ContainerSpec, TopperSpec } from '@tinyverse/schema';
 import {
@@ -38,6 +39,12 @@ function extractInkHex(ctx: EngineBuildContext): string {
   return meta?.inkHex ?? '#1F1A17';
 }
 
+function matchesPaletteHex(hex: string | undefined, targetHex: string | undefined): boolean {
+  if (!hex) return true;
+  if (!targetHex) return false;
+  return hex.trim().toLowerCase() === targetHex.trim().toLowerCase();
+}
+
 function appendTopperAccessories(
   group: THREE.Group,
   topper: TopperSpec,
@@ -50,7 +57,7 @@ function appendTopperAccessories(
     kind: 'toon',
     color: accessoryColor ?? '#4DA3D9',
     uniforms: ctx.uniforms,
-    paletteRole: accessoryColor ? undefined : 'accent',
+    paletteRole: matchesPaletteHex(accessoryColor, ctx.palette?.accent) ? 'accent' : undefined,
   });
 
   if (accessories.includes('chimney')) {
@@ -160,14 +167,13 @@ export const buildCreamMountainTopper: EngineTopperFactory = (
     kind: 'toon',
     color: topper.color,
     uniforms: ctx.uniforms,
-    paletteRole: 'accent',
+    paletteRole: matchesPaletteHex(topper.color, ctx.palette?.accent) ? 'accent' : undefined,
   });
-  const shadeMats = creamShades.map((shade, i) =>
+  const shadeMats = creamShades.map((shade) =>
     createManagedMaterial({
       kind: 'toon',
       color: shade,
       uniforms: ctx.uniforms,
-      paletteRole: i === 0 ? 'accent' : undefined,
     }),
   );
   const softOutline = createSharedOutlineMaterial(inkHex, ctx.uniforms, 0.72);
@@ -251,6 +257,7 @@ export const buildDomeLidTopper: EngineTopperFactory = (
   const liquidHex = container.shape === 'frustum' && container.liquidColor ? container.liquidColor : '#C8A27A';
   const foamHex = `#${new THREE.Color(liquidHex).lerp(new THREE.Color('#FFFBF2'), 0.42).getHexString()}`;
 
+  const liquidColorOverride = container.shape === 'frustum' ? container.liquidColor : undefined;
   const liquidDisc = new THREE.Mesh(
     new THREE.CylinderGeometry(r * 0.96, r * 0.96, 0.012, 32),
     createManagedMaterial({
@@ -258,7 +265,7 @@ export const buildDomeLidTopper: EngineTopperFactory = (
       color: liquidHex,
       uniforms: ctx.uniforms,
       preserveMapBrightness: 0.45,
-      paletteRole: 'primary',
+      paletteRole: matchesPaletteHex(liquidColorOverride, ctx.palette?.primary) ? 'primary' : undefined,
     }),
   );
   liquidDisc.name = 'dome_liquid_surface';
@@ -347,39 +354,46 @@ function buildStandardLidBase(
 
   const inkHex = extractInkHex(ctx);
   const r = metrics.topRadius;
+  const lidRole: PaletteRole = topper.type === 'foil_seal' ? 'accent' : 'secondary';
   const lidMat = createManagedMaterial({
     kind: 'toon',
     color: topper.color,
     uniforms: ctx.uniforms,
-    paletteRole: topper.type === 'foil_seal' ? 'accent' : 'secondary',
+    paletteRole: matchesPaletteHex(topper.color, ctx.palette?.[lidRole]) ? lidRole : undefined,
   });
 
   const lower = new THREE.Mesh(new THREE.CylinderGeometry(r * 1.07, r * 1.09, 0.028, 36), lidMat);
+  lower.name = 'lid_lower';
   lower.position.y = 0.012;
   attachOutline(lower, ctx.outlineMat);
   group.add(lower);
 
   if (topper.type !== 'foil_seal') {
     const upper = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.92, r * 1.0, 0.032, 36), lidMat);
+    upper.name = 'lid_upper';
     upper.position.y = 0.04;
     attachOutline(upper, ctx.outlineMat);
     group.add(upper);
 
-    const groove = new THREE.Mesh(
-      new THREE.TorusGeometry(r * 0.78, 0.005, 6, 36),
-      createManagedMaterial({ kind: 'toon', color: '#D8CBB8', uniforms: ctx.uniforms }),
-    );
-    groove.rotation.x = Math.PI / 2;
-    groove.position.y = 0.056;
-    group.add(groove);
+    if (topper.type !== 'rooftop_patio') {
+      const groove = new THREE.Mesh(
+        new THREE.TorusGeometry(r * 0.78, 0.005, 6, 36),
+        createManagedMaterial({ kind: 'toon', color: '#D8CBB8', uniforms: ctx.uniforms }),
+      );
+      groove.name = 'lid_groove';
+      groove.rotation.x = Math.PI / 2;
+      groove.position.y = 0.056;
+      group.add(groove);
 
-    const sip = new THREE.Mesh(
-      new THREE.BoxGeometry(0.055, 0.01, 0.034),
-      createManagedMaterial({ kind: 'toon', color: '#8E7B6A', uniforms: ctx.uniforms }),
-    );
-    sip.position.set(r * 0.44, 0.054, r * 0.44);
-    sip.rotation.y = Math.PI / 4;
-    group.add(sip);
+      const sip = new THREE.Mesh(
+        new THREE.BoxGeometry(0.055, 0.01, 0.034),
+        createManagedMaterial({ kind: 'toon', color: '#8E7B6A', uniforms: ctx.uniforms }),
+      );
+      sip.name = 'lid_sip';
+      sip.position.set(r * 0.44, 0.054, r * 0.44);
+      sip.rotation.y = Math.PI / 4;
+      group.add(sip);
+    }
   }
 
   const lidTex = ctx.textures.lidTop ?? ctx.textures.lid_top ?? null;
@@ -410,7 +424,7 @@ function buildStandardLidBase(
         kind: 'toon',
         color: '#F0CFA3',
         uniforms: ctx.uniforms,
-        paletteRole: 'secondary',
+        paletteRole: matchesPaletteHex('#F0CFA3', ctx.palette?.secondary) ? 'secondary' : undefined,
       }),
     );
     deck.name = 'rooftop_patio_deck';
@@ -457,20 +471,21 @@ function buildStandardLidBase(
     canopy.position.set(tablePos.x, deckY + 0.118, tablePos.z);
     const segs = 8;
     const angleStep = (Math.PI * 2) / segs;
+    const umbHex0 = topper.accessoryColor ?? '#F5C443';
     const umbMats = [
       createManagedMaterial({
         kind: 'toon',
-        color: topper.accessoryColor ?? '#F5C443',
+        color: umbHex0,
         uniforms: ctx.uniforms,
         preserveMapBrightness: 0.72,
-        paletteRole: 'awning0',
+        paletteRole: matchesPaletteHex(umbHex0, ctx.palette?.awning[0]) ? 'awning0' : undefined,
       }),
       createManagedMaterial({
         kind: 'toon',
         color: '#FFFDF8',
         uniforms: ctx.uniforms,
         preserveMapBrightness: 0.72,
-        paletteRole: 'awning1',
+        paletteRole: matchesPaletteHex('#FFFDF8', ctx.palette?.awning[1]) ? 'awning1' : undefined,
       }),
     ];
     for (let i = 0; i < segs; i++) {
@@ -485,7 +500,12 @@ function buildStandardLidBase(
 
     const tabletop = new THREE.Mesh(
       new THREE.CylinderGeometry(0.04, 0.038, 0.01, 14),
-      createManagedMaterial({ kind: 'toon', color: '#D99B5A', uniforms: ctx.uniforms, paletteRole: 'secondary' }),
+      createManagedMaterial({
+        kind: 'toon',
+        color: '#D99B5A',
+        uniforms: ctx.uniforms,
+        paletteRole: matchesPaletteHex('#D99B5A', ctx.palette?.secondary) ? 'secondary' : undefined,
+      }),
     );
     tabletop.position.set(tablePos.x, deckY + 0.032, tablePos.z);
     attachOutline(tabletop, softOutline);

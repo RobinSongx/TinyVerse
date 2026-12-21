@@ -10,6 +10,7 @@ import {
 } from '@tinyverse/schema';
 import {
   attachOutline,
+  bakeStaticSubtree,
   createManagedMaterial,
   type ContainerMetrics,
   type EngineBuildContext,
@@ -776,6 +777,7 @@ export function makeAFrameSignboard(
   faceMat.userData.isSignboardFace = true;
   const face = new THREE.Mesh(new THREE.PlaneGeometry(0.086, 0.104), faceMat);
   face.name = 'signboard_face';
+  face.userData.isSignboardFace = true;
   face.position.set(0, 0.063, 0.025);
   face.rotation.x = -0.22;
   g.add(face);
@@ -786,8 +788,8 @@ export function makeAFrameSignboard(
   attachOutline(back, thinOutline);
   g.add(back);
 
-  ctx.registerSignboardTarget?.(g, 'signboard');
-  ctx.updateSignboardCanvas?.(g, readSignboardSpec(spec));
+  ctx.registerSignboardTarget?.(face, 'signboard');
+  ctx.updateSignboardCanvas?.(face, readSignboardSpec(spec));
 
   return g;
 }
@@ -876,17 +878,20 @@ export const DRINK_PARTS: Record<string, EnginePartFactory> = {
   potted_plant: (attachment: AttachmentSpec, ctx: EngineBuildContext) => {
     const plant = makePottedPlant(attachment.transform?.scale ?? 1.0, ctx, ctx.outlineMat);
     plant.name = `part_${attachment.id}`;
+    bakeStaticSubtree(plant, new Set(), { uniforms: ctx.uniforms });
     return plant;
   },
   bush_cluster: (attachment: AttachmentSpec, ctx: EngineBuildContext) => {
     const bush = makeBushCluster(attachment.transform?.scale ?? 1.0, '#72B84A', ctx, ctx.outlineMat, '#FFFDF8');
     bush.name = `part_${attachment.id}`;
+    bakeStaticSubtree(bush, new Set(), { uniforms: ctx.uniforms });
     return bush;
   },
   cafe_table: (attachment: AttachmentSpec, ctx: EngineBuildContext) => {
     const table = makeCafeTableSet(ctx, ctx.outlineMat);
     table.scale.setScalar(attachment.transform?.scale ?? 1.0);
     table.name = `part_${attachment.id}`;
+    bakeStaticSubtree(table, new Set(), { uniforms: ctx.uniforms });
     return table;
   },
 };

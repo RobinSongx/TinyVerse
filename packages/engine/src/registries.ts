@@ -4,6 +4,7 @@ import type {
   ContainerFactory,
   LayoutFactory,
   PartFactory,
+  PaletteSpec,
   SignboardSpec,
   SlotTransform,
   StylePlugin,
@@ -20,6 +21,7 @@ export interface EngineBuildContext {
   assetResolver: AssetResolver;
   textures: ResolvedSurfaceMaps;
   metrics?: ContainerMetrics;
+  palette?: PaletteSpec;
   registerTexture?: (tex: THREE.Texture) => void;
   registerSignboardTarget?: (target: THREE.Object3D, surfaceId?: string) => void;
   registerMoodTarget?: (target: THREE.Object3D) => void;

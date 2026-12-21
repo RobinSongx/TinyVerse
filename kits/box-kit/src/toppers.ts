@@ -14,6 +14,12 @@ function extractInkHex(ctx: EngineBuildContext): string {
   return meta?.inkHex ?? '#1F1A17';
 }
 
+function matchesPaletteHex(hex: string | undefined, targetHex: string | undefined): boolean {
+  if (!hex) return true;
+  if (!targetHex) return false;
+  return hex.trim().toLowerCase() === targetHex.trim().toLowerCase();
+}
+
 function resolveBoxMetrics(container: ContainerSpec, override?: ContainerMetrics): ContainerMetrics {
   if (override && override.width !== undefined && override.depth !== undefined) {
     return override;
@@ -58,11 +64,12 @@ function appendBoxAccessories(
   ctx: EngineBuildContext,
   softOutline: THREE.Material,
 ): void {
+  const accMatchesPalette = matchesPaletteHex(topper.accessoryColor, ctx.palette?.accent);
   const accMat = createManagedMaterial({
     kind: 'toon',
     color: topper.accessoryColor ?? '#E85D75',
     uniforms: ctx.uniforms,
-    paletteRole: topper.accessoryColor ? undefined : 'accent',
+    paletteRole: accMatchesPalette ? 'accent' : undefined,
   });
 
   if (topper.accessories.includes('flag')) {
@@ -99,7 +106,7 @@ function appendBoxAccessories(
           kind: 'toon',
           color: colors[i % colors.length],
           uniforms: ctx.uniforms,
-          paletteRole: i % colors.length === 0 ? 'accent' : undefined,
+          paletteRole: i % colors.length === 0 && accMatchesPalette ? 'accent' : undefined,
         }),
       );
       conf.position.set(rx, 0.022 + (i % 3) * 0.004, rz);
@@ -129,14 +136,14 @@ export const buildRibbonBowTopper: EngineTopperFactory = (
     kind: 'toon',
     color: topper.color,
     uniforms: ctx.uniforms,
-    paletteRole: 'secondary',
+    paletteRole: matchesPaletteHex(topper.color, ctx.palette?.secondary) ? 'secondary' : undefined,
   });
   const ribbonMat = createManagedMaterial({
     kind: 'toon',
     color: topper.accessoryColor ?? '#D94E6B',
     uniforms: ctx.uniforms,
     preserveMapBrightness: 0.28,
-    paletteRole: 'accent',
+    paletteRole: matchesPaletteHex(topper.accessoryColor, ctx.palette?.accent) ? 'accent' : undefined,
   });
 
   // Slightly overhanging gift-box lid cap
@@ -221,13 +228,13 @@ export const buildTuckFlapTopper: EngineTopperFactory = (
     kind: 'toon',
     color: topper.color,
     uniforms: ctx.uniforms,
-    paletteRole: 'secondary',
+    paletteRole: matchesPaletteHex(topper.color, ctx.palette?.secondary) ? 'secondary' : undefined,
   });
   const accentMat = createManagedMaterial({
     kind: 'toon',
     color: topper.accessoryColor ?? '#FFB703',
     uniforms: ctx.uniforms,
-    paletteRole: 'accent',
+    paletteRole: matchesPaletteHex(topper.accessoryColor, ctx.palette?.accent) ? 'accent' : undefined,
   });
   const inkMat = createManagedMaterial({
     kind: 'toon',
@@ -309,13 +316,13 @@ export const buildDisplayWindowTopper: EngineTopperFactory = (
     kind: 'toon',
     color: topper.color,
     uniforms: ctx.uniforms,
-    paletteRole: 'secondary',
+    paletteRole: matchesPaletteHex(topper.color, ctx.palette?.secondary) ? 'secondary' : undefined,
   });
   const accentMat = createManagedMaterial({
     kind: 'toon',
     color: topper.accessoryColor ?? '#F7A8C4',
     uniforms: ctx.uniforms,
-    paletteRole: 'accent',
+    paletteRole: matchesPaletteHex(topper.accessoryColor, ctx.palette?.accent) ? 'accent' : undefined,
   });
 
   // Raised hollow window collar made from 4 beveled frame bars so skylight glass stays crisp
@@ -325,28 +332,32 @@ export const buildDisplayWindowTopper: EngineTopperFactory = (
   const winD = Math.max(0.08, depth - frameT * 2);
 
   const frontBar = new THREE.Mesh(new THREE.BoxGeometry(width + 0.014, collarH, frameT), lidMat);
+  frontBar.name = 'display_window_front_bar';
   frontBar.position.set(0, collarH * 0.3, depth * 0.5 - frameT * 0.5 + 0.004);
   attachOutline(frontBar, softOutline);
   group.add(frontBar);
 
   const backBar = new THREE.Mesh(new THREE.BoxGeometry(width + 0.014, collarH, frameT), lidMat);
+  backBar.name = 'display_window_back_bar';
   backBar.position.set(0, collarH * 0.3, -depth * 0.5 + frameT * 0.5 - 0.004);
   attachOutline(backBar, softOutline);
   group.add(backBar);
 
-  const leftBar = new THREE.Mesh(new THREE.BoxGeometry(frameT, collarH, winD), lidMat);
+  const leftBar = new THREE.Mesh(new THREE.BoxGeometry(frameT, collarH, winD + 0.01), lidMat);
+  leftBar.name = 'display_window_left_bar';
   leftBar.position.set(-width * 0.5 + frameT * 0.5 - 0.004, collarH * 0.3, 0);
   attachOutline(leftBar, softOutline);
   group.add(leftBar);
 
-  const rightBar = new THREE.Mesh(new THREE.BoxGeometry(frameT, collarH, winD), lidMat);
+  const rightBar = new THREE.Mesh(new THREE.BoxGeometry(frameT, collarH, winD + 0.01), lidMat);
+  rightBar.name = 'display_window_right_bar';
   rightBar.position.set(width * 0.5 - frameT * 0.5 + 0.004, collarH * 0.3, 0);
   attachOutline(rightBar, softOutline);
   group.add(rightBar);
 
   // Translucent top display skylight pane
   const glass = new THREE.Mesh(
-    new THREE.PlaneGeometry(winW + 0.004, winD + 0.004),
+    new THREE.PlaneGeometry(winW + 0.012, winD + 0.012),
     createManagedMaterial({
       kind: 'glass',
       color: inkHex,

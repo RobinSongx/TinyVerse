@@ -75,6 +75,7 @@ function makeBuildContext(
     },
     textures: {},
     metrics,
+    palette: spec.palette,
     registerTexture: () => {},
     registerSignboardTarget: (target, surfaceId) => {
       signboardTargets.push({ target, surfaceId });
@@ -125,6 +126,30 @@ function buildPresetScene(kit: EngineCategoryKit, spec: TinySceneSpec) {
     expect(layoutFactory, `${kit.id}: missing layout factory "${spec.layout}"`).toBeTypeOf('function');
     root.add(layoutFactory!(spec, harness.ctx));
   }
+
+  const attachmentsGroup = new THREE.Group();
+  attachmentsGroup.name = 'attachments';
+  for (const attachment of spec.attachments) {
+    if (attachment.kind !== 'procedural_3d' || !attachment.source.partId) continue;
+    const partFactory = kit.parts?.[attachment.source.partId];
+    expect(partFactory, `${kit.id}: missing part factory "${attachment.source.partId}"`).toBeTypeOf('function');
+    const node = partFactory!(attachment, harness.ctx);
+    if (attachment.anchor.mode === 'slot') {
+      const slotGroup =
+        (spec.layout ? kit.slots?.[spec.layout] : undefined) ??
+        kit.slots?.default ??
+        Object.values(kit.slots ?? {})[0];
+      const slot = slotGroup?.[attachment.anchor.slotId];
+      expect(slot, `${kit.id}/${spec.id}: missing slot "${attachment.anchor.slotId}"`).toBeDefined();
+      const y = slot!.relativeToContainerTop
+        ? containerRes.metrics.topY + slot!.position[1]
+        : slot!.position[1];
+      node.position.set(slot!.position[0], y, slot!.position[2]);
+      if (slot!.yawDeg) node.rotation.y = THREE.MathUtils.degToRad(slot!.yawDeg);
+    }
+    attachmentsGroup.add(node);
+  }
+  root.add(attachmentsGroup);
 
   root.updateMatrixWorld(true);
   return { root, containerRes, harness };
@@ -230,7 +255,8 @@ describe('Official reference kits compliance (@tinyverse/kit-drink & @tinyverse/
         expect(fullBox.max.z, `${kit.id}/${preset.id} full max.z=${fullBox.max.z}`).toBeLessThanOrEqual(halfLimit);
         expect(fullBox.min.y, `${kit.id}/${preset.id} full min.y=${fullBox.min.y}`).toBeGreaterThanOrEqual(minYLimit);
 
-        const batchResult = bakeStaticSubtree(root, new Set(), { uniforms: harness.uniforms });
+        const dynamicNames = new Set(['container', 'signboard', 'signboard_target', 'attachments']);
+        const batchResult = bakeStaticSubtree(root, dynamicNames, { uniforms: harness.uniforms });
         expect(
           batchResult.drawCallCount,
           `${kit.id}/${preset.id} drawCallCount=${batchResult.drawCallCount} exceeds 15`,
@@ -321,6 +347,43 @@ describe('Official reference kits compliance (@tinyverse/kit-drink & @tinyverse/
       }
     }
 
+    // Regression: explicit topper.color overrides and derived shades must NOT bind conflicting paletteRoles
+    const doodleLidBuilt = buildPresetScene(drinkKit, annexPreset);
+    const doodleLidLower = doodleLidBuilt.root.getObjectByName('lid_lower') as THREE.Mesh;
+    expect(doodleLidLower).toBeTruthy();
+    expect((doodleLidLower.material as THREE.Material).userData.paletteRole).toBeUndefined();
+    expect(doodleLidBuilt.root.getObjectByName('lid_groove')).toBeTruthy();
+
+    // rooftop_patio must omit lid_groove and lid_sip so nothing pokes through the wood deck
+    const patioPreset = drinkKit.presets.find((p) => p.topper?.type === 'rooftop_patio')!;
+    const patioBuilt = buildPresetScene(drinkKit, patioPreset);
+    expect(patioBuilt.root.getObjectByName('lid_groove')).toBeUndefined();
+    expect(patioBuilt.root.getObjectByName('lid_sip')).toBeUndefined();
+
+    // cream_mountain swirl puff spheres must omit paletteRole so L1 edits don't create patchy 1/4-recolored swirls
+    const creamTopper = creamBuilt.root.getObjectByName('topper_cream_mountain')!;
+    let swirlCount = 0;
+    creamTopper.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh) || obj.userData.isOutline) return;
+      if (obj.geometry instanceof THREE.SphereGeometry) {
+        swirlCount += 1;
+        expect((obj.material as THREE.Material).userData.paletteRole).toBeUndefined();
+      }
+    });
+    expect(swirlCount).toBeGreaterThan(10);
+
+    // annex_slide darkened slide rails (TubeGeometry) must omit paletteRole: 'accent'
+    const slideObj = annexBuilt.root.getObjectByName('drink_slide')!;
+    let slideRailCount = 0;
+    slideObj.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh) || obj.userData.isOutline) return;
+      if (obj.geometry instanceof THREE.TubeGeometry || obj.geometry instanceof THREE.SphereGeometry) {
+        slideRailCount += 1;
+        expect((obj.material as THREE.Material).userData.paletteRole).toBeUndefined();
+      }
+    });
+    expect(slideRailCount).toBeGreaterThanOrEqual(2);
+
     // Both kits register cleanly into EngineRegistries and resolve slots for every preset
     const registries = createEngineRegistries();
     registries.registerKit(drinkKit);
@@ -332,7 +395,7 @@ describe('Official reference kits compliance (@tinyverse/kit-drink & @tinyverse/
     expect(registries.getTopper('ribbon_bow', 'box')).toBeTypeOf('function');
   });
 
-  it('builds distinct boxKit rounded_box toppers with semantic palette roles', () => {
+  it('builds distinct boxKit rounded_box toppers with exact palette roles and sealed display_window geometry', () => {
     for (const preset of boxKit.presets) {
       const built = buildPresetScene(boxKit, preset);
       const roles = new Set<string>();
@@ -347,6 +410,32 @@ describe('Official reference kits compliance (@tinyverse/kit-drink & @tinyverse/
       });
       expect(roles.size, `${preset.id} topper should bind semantic paletteRole`).toBeGreaterThanOrEqual(1);
     }
+
+    // cake_box has explicit topper.color (#FFF3E4 != secondary #F2C7D6) and accessoryColor (#F7A8C4 != accent #E85D75)
+    const cakePreset = boxKit.presets.find((p) => p.id === 'cake_box')!;
+    const cakeBuilt = buildPresetScene(boxKit, cakePreset);
+    const frontBar = cakeBuilt.root.getObjectByName('display_window_front_bar') as THREE.Mesh;
+    const leftBar = cakeBuilt.root.getObjectByName('display_window_left_bar') as THREE.Mesh;
+    const glass = cakeBuilt.root.getObjectByName('display_window_glass') as THREE.Mesh;
+    const handle = cakeBuilt.root.getObjectByName('display_window_handle') as THREE.Mesh;
+    expect((frontBar.material as THREE.Material).userData.paletteRole).toBeUndefined();
+    expect((handle.material as THREE.Material).userData.paletteRole).toBeUndefined();
+
+    // Verify display_window side bars overlap front/back bars and glass overlaps inner opening with zero gaps
+    const boxSpec = cakePreset.container as { width: number; depth: number };
+    const winW = boxSpec.width - 0.042 * 2;
+    const winD = boxSpec.depth - 0.042 * 2;
+    const leftBarGeo = leftBar.geometry as THREE.BoxGeometry;
+    const glassGeo = glass.geometry as THREE.PlaneGeometry;
+    expect(leftBarGeo.parameters.depth).toBeGreaterThan(winD);
+    expect(glassGeo.parameters.width).toBeGreaterThan(winW);
+    expect(glassGeo.parameters.height).toBeGreaterThan(winD);
+
+    // blind_box matches both secondary and accent slots exactly
+    const blindPreset = boxKit.presets.find((p) => p.id === 'blind_box')!;
+    const blindBuilt = buildPresetScene(boxKit, blindPreset);
+    const blindHeader = blindBuilt.root.getObjectByName('tuck_flap_header') as THREE.Mesh;
+    expect((blindHeader.material as THREE.Material).userData.paletteRole).toBe('secondary');
   });
 
   it('forbids three/tsl, internal materials imports, React, and SaaS imports across both kits', () => {

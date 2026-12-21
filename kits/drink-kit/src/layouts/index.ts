@@ -206,9 +206,9 @@ export const buildAnnexSlideLayout: EngineLayoutFactory = (
     kind: 'toon',
     color: railSideHex,
     uniforms: ctx.uniforms,
-    paletteRole: 'accent',
   });
-  group.add(makeSmoothSlide(slideCurve, accentMat, railSideMat, thinOutline, 0.068));
+  const slideGroup = makeSmoothSlide(slideCurve, accentMat, railSideMat, thinOutline, 0.068);
+  group.add(slideGroup);
 
   // 6. Front wooden door
   const doorSurf = cupSurfaceTransform(metrics, Math.PI / 4, 0.054, 0.01);
