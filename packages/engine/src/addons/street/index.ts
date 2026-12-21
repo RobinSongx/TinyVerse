@@ -655,8 +655,8 @@ export function createStreetAddon(): StreetAddon {
           activeFlySiblingHide > 0
         ) {
           const hideCurve = activeFlySiblingHide * activeFlySiblingHide;
-          item.root.scale.multiplyScalar(Math.max(0.01, 1 - hideCurve * 0.96));
-          item.root.position.y -= hideCurve * 0.12;
+          item.root.scale.setScalar(Math.max(0.04, 1 - hideCurve * 0.96));
+          item.root.position.y = -hideCurve * 0.12;
         }
 
         const targetHover =

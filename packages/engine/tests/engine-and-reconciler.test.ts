@@ -719,3 +719,443 @@ describe('@tinyverse/engine/addons/street & editor stub', () => {
     addon.dispose?.(state);
   });
 });
+
+describe('Task 5 Fix Round 1 regressions', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('sibling scale and y move monotonically during fly-in and fly-out without cumulative multiplication', async () => {
+    const canvas = makeFakeCanvas(390, 844);
+    const renderer = makeFakeRenderer();
+    const engine = createTinyVerseEngine(canvas, { rendererFactory: () => renderer });
+    await engine.init();
+
+    const street = createStreetAddon();
+    const streetState = engine.useAddon(street);
+    const specs = [
+      makeBaseSpec({ id: 'shop-a' }),
+      makeBaseSpec({ id: 'shop-b' }),
+      makeBaseSpec({ id: 'shop-c' }),
+    ];
+    await street.setGridSpecs(specs);
+    const sibling = streetState.host.getMounted().find((m) => m.spec.id === 'shop-a')!;
+    expect(sibling).toBeDefined();
+
+    // Fly into shop-b and sample sibling mid-flight
+    const flyIn = street.flyToSpecFromGrid(specs[1]);
+    const inScales: number[] = [];
+    const inYs: number[] = [];
+    for (let i = 0; i < 25; i++) {
+      engine.step(0.02);
+      if (i >= 5 && i <= 21) {
+        inScales.push(sibling.root.scale.x);
+        inYs.push(sibling.root.position.y);
+      }
+    }
+    expect(inScales[0]).toBeGreaterThan(0.5);
+    expect(inScales[inScales.length - 1]).toBeGreaterThanOrEqual(0.04);
+    expect(inScales[inScales.length - 1]).toBeLessThan(inScales[0]);
+    for (let i = 1; i < inScales.length; i++) {
+      expect(inScales[i]).toBeLessThanOrEqual(inScales[i - 1] + 1e-6);
+      expect(inYs[i]).toBeLessThanOrEqual(inYs[i - 1] + 1e-6);
+    }
+    await flyIn;
+
+    // Fly back to street and verify sibling grows monotonically back toward (1, 0)
+    const flyOut = street.flyBackToStreet();
+    const outScales: number[] = [];
+    const outYs: number[] = [];
+    for (let i = 0; i < 26; i++) {
+      engine.step(0.02);
+      if (i >= 4 && i <= 22) {
+        outScales.push(sibling.root.scale.x);
+        outYs.push(sibling.root.position.y);
+      }
+    }
+    for (let i = 1; i < outScales.length; i++) {
+      expect(outScales[i]).toBeGreaterThanOrEqual(outScales[i - 1] - 1e-6);
+      expect(outYs[i]).toBeGreaterThanOrEqual(outYs[i - 1] - 1e-6);
+    }
+    expect(outScales[outScales.length - 1]).toBeGreaterThan(0.8);
+    await flyOut;
+    expect(sibling.root.scale.x).toBeCloseTo(1, 5);
+    expect(sibling.root.position.y).toBeCloseTo(0, 5);
+
+    engine.dispose();
+  });
+
+  it('L2_ATTACHMENTS is atomic on mid-flight async cancellation and leaves live attachments untouched', async () => {
+    const canvas = makeFakeCanvas();
+    const renderer = makeFakeRenderer();
+    let releaseCount = 0;
+    let loadCount = 0;
+    const resolvers: Array<(value: THREE.Texture | null) => void> = [];
+    let notifyPendingStarted: (() => void) | null = null;
+    const pendingStarted = new Promise<void>((resolve) => {
+      notifyPendingStarted = resolve;
+    });
+
+    const engine = createTinyVerseEngine(canvas, {
+      rendererFactory: () => renderer,
+      assetResolver: {
+        loadTexture: vi.fn((uri: string): Promise<THREE.Texture | null> => {
+          loadCount += 1;
+          if (uri.includes('pending')) {
+            notifyPendingStarted?.();
+            return new Promise<THREE.Texture | null>((resolve) => {
+              resolvers.push(resolve);
+            });
+          }
+          return Promise.resolve(new THREE.Texture());
+        }),
+        releaseTexture: vi.fn(() => {
+          releaseCount += 1;
+        }),
+        registerProtocol: vi.fn(),
+        disposeAll: vi.fn(),
+        getStats: () => ({
+          cachedEntries: 0,
+          activeRefs: loadCount - releaseCount,
+          inFlight: 0,
+          hits: 0,
+          misses: loadCount,
+          evictions: 0,
+          disposed: 0,
+        }),
+      },
+    });
+    await engine.init();
+
+    const base = makeBaseSpec({
+      attachments: [
+        {
+          id: 'keep-me',
+          kind: 'cutout_25d',
+          anchor: { mode: 'slot', slotId: 'door_front' },
+          source: { assetUri: 'https://example.com/keep.png', grid: [3, 2], cell: [0, 0] },
+          behavior: { style: 'billboard', action: 'bounce' },
+        },
+        {
+          id: 'remove-me',
+          kind: 'cutout_25d',
+          anchor: { mode: 'slot', slotId: 'corner_left' },
+          source: { assetUri: 'https://example.com/old.png', grid: [3, 2], cell: [1, 0] },
+        },
+      ],
+    });
+    await engine.loadSpec(base, { animateEntrance: false });
+    expect(engine.getStats().attachmentCount).toBe(2);
+
+    // Start L2 update that removes 'remove-me' and adds two async attachments (first resolves, second hangs)
+    const l2Spec = structuredClone(base);
+    l2Spec.attachments = [
+      l2Spec.attachments[0],
+      {
+        id: 'new-ready',
+        kind: 'cutout_25d',
+        anchor: { mode: 'slot', slotId: 'corner_right' },
+        source: { assetUri: 'https://example.com/ready.png', grid: [3, 2], cell: [2, 0] },
+      },
+      {
+        id: 'new-pending',
+        kind: 'cutout_25d',
+        anchor: { mode: 'slot', slotId: 'corner_left' },
+        source: { assetUri: 'https://example.com/pending.png', grid: [3, 2], cell: [1, 1] },
+      },
+    ];
+    const pendingL2 = engine.updateSpec(l2Spec);
+
+    // Deterministically wait until 'new-ready' is staged and 'new-pending' is in flight
+    await pendingStarted;
+    // Live scene must still have both original attachments untouched before commit!
+    expect(engine.getStats().attachmentCount).toBe(2);
+
+    // Supersede with a no-op/L1-free loadSpec -> cancels pending L2
+    const releaseBeforeCancel = releaseCount;
+    const cancelLoad = engine.loadSpec(makeBaseSpec({ id: 'replacement', attachments: [] }), {
+      animateEntrance: false,
+    });
+    resolvers.forEach((r) => r(new THREE.Texture()));
+    expect(await pendingL2).toBe('none');
+    await cancelLoad;
+
+    // 'new-ready' staged ref + 'new-pending' ref + original 2 refs must all be released
+    expect(releaseCount - releaseBeforeCancel).toBeGreaterThanOrEqual(3);
+    expect(engine.getStats().attachmentCount).toBe(0);
+    engine.dispose();
+  });
+
+  it('updateSurfaceText on a Mesh target with isSignboardFace=true never disposes the new texture and disposes replaced/owned textures on teardown', async () => {
+    vi.stubGlobal('document', {
+      createElement: () => makeFakeCanvas(512, 512),
+    });
+
+    const canvas = makeFakeCanvas();
+    const renderer = makeFakeRenderer();
+    const engine = createTinyVerseEngine(canvas, { rendererFactory: () => renderer });
+    await engine.init();
+
+    let signboardMesh: THREE.Mesh | null = null;
+    let plinthSlab: THREE.Mesh | null = null;
+    engine.getRegistries().registerKit({
+      id: 'drink-kit',
+      name: 'Drink Kit',
+      presets: [],
+      layouts: {
+        annex_slide: (_spec, ctx) => {
+          const g = new THREE.Group();
+          signboardMesh = new THREE.Mesh(
+            new THREE.PlaneGeometry(0.1, 0.1),
+            new THREE.MeshBasicMaterial(),
+          );
+          signboardMesh.name = 'signboard_face';
+          signboardMesh.userData.isSignboardFace = true;
+          ctx.registerSignboardTarget?.(signboardMesh, 'signboard');
+          g.add(signboardMesh);
+          return g;
+        },
+      },
+    });
+
+    await engine.loadSpec(makeBaseSpec(), { animateEntrance: false });
+    expect(signboardMesh).not.toBeNull();
+    const world = engine.getStats();
+    expect(world.mountedCount).toBe(1);
+
+    // Grab the owned plinth CanvasTexture via dispose spy
+    const origCanvasDispose = THREE.CanvasTexture.prototype.dispose;
+    const disposedTextures: THREE.Texture[] = [];
+    vi.spyOn(THREE.CanvasTexture.prototype, 'dispose').mockImplementation(function (
+      this: THREE.CanvasTexture,
+    ) {
+      disposedTextures.push(this);
+      origCanvasDispose.call(this);
+    });
+
+    // First text update assigns tex1
+    const ok1 = engine.updateSurfaceText('signboard', {
+      title: 'FIRST',
+      subtitle: 'Sub',
+      date: '2026-12-21',
+      note: 'One',
+      rating: 5,
+    });
+    expect(ok1).toBe(true);
+    const mat1 = signboardMesh!.material as THREE.MeshBasicMaterial;
+    const tex1 = mat1.map as THREE.CanvasTexture;
+    expect(tex1).toBeInstanceOf(THREE.CanvasTexture);
+    expect(disposedTextures).not.toContain(tex1);
+
+    // Second text update disposes tex1 and assigns tex2 without disposing tex2
+    const ok2 = engine.updateSurfaceText('signboard', {
+      title: 'SECOND',
+      subtitle: 'Sub',
+      date: '2026-12-21',
+      note: 'Two',
+      rating: 4,
+    });
+    expect(ok2).toBe(true);
+    const mat2 = signboardMesh!.material as THREE.MeshBasicMaterial;
+    const tex2 = mat2.map as THREE.CanvasTexture;
+    expect(tex2).not.toBe(tex1);
+    expect(disposedTextures).toContain(tex1);
+    expect(disposedTextures).not.toContain(tex2);
+
+    // Engine dispose must dispose tex2 AND the owned plinth texture
+    plinthSlab = null;
+    void plinthSlab;
+    engine.dispose();
+    expect(disposedTextures).toContain(tex2);
+    expect(disposedTextures.length).toBeGreaterThanOrEqual(3); // plinth + tex1 + tex2
+  });
+
+  it('cancelling mountSpec mid-attachment loop releases earlier attachment texture refcounts', async () => {
+    const canvas = makeFakeCanvas();
+    const renderer = makeFakeRenderer();
+    const released: string[] = [];
+    let resolveSecond: ((value: THREE.Texture | null) => void) | null = null;
+    let notifySecondStarted: (() => void) | null = null;
+    const secondStarted = new Promise<void>((resolve) => {
+      notifySecondStarted = resolve;
+    });
+
+    const engine = createTinyVerseEngine(canvas, {
+      rendererFactory: () => renderer,
+      assetResolver: {
+        loadTexture: vi.fn((uri: string): Promise<THREE.Texture | null> => {
+          if (uri.includes('att-2')) {
+            notifySecondStarted?.();
+            return new Promise<THREE.Texture | null>((resolve) => {
+              resolveSecond = resolve;
+            });
+          }
+          return Promise.resolve(new THREE.Texture());
+        }),
+        releaseTexture: vi.fn((uri: string) => {
+          released.push(uri);
+        }),
+        registerProtocol: vi.fn(),
+        disposeAll: vi.fn(),
+        getStats: () => ({
+          cachedEntries: 0,
+          activeRefs: 0,
+          inFlight: 0,
+          hits: 0,
+          misses: 0,
+          evictions: 0,
+          disposed: 0,
+        }),
+      },
+    });
+    await engine.init();
+
+    const spec = makeBaseSpec({
+      attachments: [
+        {
+          id: 'a1',
+          kind: 'cutout_25d',
+          anchor: { mode: 'slot', slotId: 'door_front' },
+          source: { assetUri: 'https://example.com/att-1.png', grid: [3, 2], cell: [0, 0] },
+        },
+        {
+          id: 'a2',
+          kind: 'cutout_25d',
+          anchor: { mode: 'slot', slotId: 'corner_left' },
+          source: { assetUri: 'https://example.com/att-2.png', grid: [3, 2], cell: [1, 0] },
+        },
+      ],
+    });
+
+    const p1 = engine.loadSpec(spec, { animateEntrance: false });
+    await secondStarted;
+    const p2 = engine.loadSpec(makeBaseSpec({ id: 'newer', attachments: [] }), {
+      animateEntrance: false,
+    });
+    (resolveSecond as ((value: THREE.Texture | null) => void) | null)?.(new THREE.Texture());
+    await Promise.all([p1, p2]);
+
+    expect(released).toContain('https://example.com/att-1.png');
+    expect(released).toContain('https://example.com/att-2.png');
+    engine.dispose();
+  });
+
+  it('dispose() during in-flight init() disposes the initialized renderer cleanly', async () => {
+    const canvas = makeFakeCanvas();
+    let resolveInit: (() => void) | null = null;
+    const renderer = makeFakeRenderer();
+    renderer.init.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveInit = resolve;
+        }),
+    );
+
+    const engine = createTinyVerseEngine(canvas, { rendererFactory: () => renderer });
+    const initPromise = engine.init();
+    engine.dispose();
+    (resolveInit as (() => void) | null)?.();
+    await initPromise;
+
+    expect(renderer.dispose).toHaveBeenCalledTimes(1);
+    expect(renderer.isDisposed()).toBe(true);
+  });
+
+  it('restoreViewState preserves capped 4K pixelRatio (<= 2_800_000 backing pixels) across round-trip', async () => {
+    const canvas = makeFakeCanvas(3840, 2160);
+    const renderer = makeFakeRenderer();
+    const engine = createTinyVerseEngine(canvas, { rendererFactory: () => renderer });
+    await engine.init();
+    await engine.loadSpec(makeBaseSpec(), { animateEntrance: false });
+
+    engine.setViewportSize(3840, 2160);
+    const saved = engine.captureViewState();
+    expect(saved.pixelRatio).toBeLessThan(1);
+    expect(3840 * saved.pixelRatio * (2160 * saved.pixelRatio)).toBeLessThanOrEqual(2_800_000);
+
+    engine.setViewportSize(1080, 1080, 1);
+    expect(engine.captureViewState().pixelRatio).toBe(1);
+
+    engine.restoreViewState(saved);
+    const restored = engine.captureViewState();
+    expect(restored.width).toBe(3840);
+    expect(restored.height).toBe(2160);
+    expect(restored.pixelRatio).toBeCloseTo(saved.pixelRatio, 6);
+    expect(restored.width * restored.pixelRatio * (restored.height * restored.pixelRatio)).toBeLessThanOrEqual(
+      2_800_000,
+    );
+
+    engine.dispose();
+  });
+
+  it('L1 palette-only updates refresh live materials without L3 rebuild, and L2-only edits skip unnecessary L1 work', async () => {
+    const bakeSpy = vi.spyOn(staticBatcher, 'bakeStaticSubtree');
+    const canvas = makeFakeCanvas();
+    const renderer = makeFakeRenderer();
+    const engine = createTinyVerseEngine(canvas, { rendererFactory: () => renderer });
+    await engine.init();
+
+    const street = createStreetAddon();
+    const streetState = engine.useAddon(street);
+    const base = makeBaseSpec();
+    await engine.loadSpec(base, { animateEntrance: false });
+
+    // Palette-only L1 edit updates container/outline materials without calling bakeStaticSubtree
+    const paletteSpec = structuredClone(base);
+    paletteSpec.palette.primary = '#123456';
+    paletteSpec.palette.ink = '#221133';
+    const level1 = await engine.updateSpec(paletteSpec);
+    expect(level1).toBe('L1_UNIFORM');
+    expect(bakeSpy).toHaveBeenCalledTimes(1);
+
+    const active = streetState.host.getMounted()[0];
+    let foundUpdatedColor = false;
+    let foundUpdatedInk = false;
+    active.root.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh)) return;
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (const m of mats) {
+        if (m.userData?.toonSpec?.color?.toLowerCase() === '#123456') foundUpdatedColor = true;
+        if (m.userData?.outlineSpec?.inkHex?.toLowerCase() === '#221133') foundUpdatedInk = true;
+      }
+    });
+    expect(foundUpdatedColor).toBe(true);
+    expect(foundUpdatedInk).toBe(true);
+
+    // L2-only edit must NOT increment uniformUpdates or snap active mood transition
+    const uniformsBeforeL2 = engine.getStats().uniformUpdates;
+    engine.setMood('sunset', false); // mid-transition mood
+    const l2Only = structuredClone(paletteSpec);
+    l2Only.attachments = [l2Only.attachments[0]];
+    const level2 = await engine.updateSpec(l2Only);
+    expect(level2).toBe('L2_ATTACHMENTS');
+    expect(engine.getStats().uniformUpdates).toBe(uniformsBeforeL2);
+    expect(bakeSpy).toHaveBeenCalledTimes(1);
+
+    engine.dispose();
+  });
+
+  it('applyAtmosphere updates the celestial sun visibility when transitioning between day and night', async () => {
+    const canvas = makeFakeCanvas();
+    const renderer = makeFakeRenderer();
+    const engine = createTinyVerseEngine(canvas, { rendererFactory: () => renderer });
+    await engine.init();
+
+    const street = createStreetAddon();
+    const streetState = engine.useAddon(street);
+    await engine.loadSpec(makeBaseSpec(), { animateEntrance: false });
+
+    const sunGroup = streetState.host.scene.getObjectByName('weather_sun');
+    expect(sunGroup).toBeDefined();
+    expect(sunGroup!.visible).toBe(true);
+
+    engine.setMood('night', true);
+    expect(sunGroup!.visible).toBe(false);
+
+    engine.setMood('day', true);
+    expect(sunGroup!.visible).toBe(true);
+
+    engine.dispose();
+  });
+});

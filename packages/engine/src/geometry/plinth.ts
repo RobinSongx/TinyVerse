@@ -124,6 +124,7 @@ function createStoneTileTexture(
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 4;
+  tex.userData.ownsTexture = true;
   tex.needsUpdate = true;
   return tex;
 }
@@ -181,6 +182,7 @@ function createGrassTexture(baseHex: string): THREE.CanvasTexture | null {
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 4;
+  tex.userData.ownsTexture = true;
   tex.needsUpdate = true;
   return tex;
 }

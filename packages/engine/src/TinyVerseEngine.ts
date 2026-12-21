@@ -37,6 +37,7 @@ import {
   computeEffectivePixelRatio,
   computeOrthoFrustum,
   computeSpringPop,
+  deepEqual,
   diffAttachments,
   toSchemaDirtyLevel,
   type ReconcileDirtyLevel,
@@ -53,6 +54,7 @@ import {
   MOOD_PRESETS,
   WEATHER_PRESETS,
   combineAtmosphere,
+  computeSunState,
   createToonStyle,
   kmhToBeaufort,
   lerpMoodValues,
@@ -152,6 +154,7 @@ export function createSignboardCanvasSurface(
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.userData.isSignboardCanvas = true;
+  tex.userData.ownsTexture = true;
   tex.needsUpdate = true;
   return tex;
 }
@@ -411,12 +414,27 @@ function applyCanvasTextureToTarget(
   target: THREE.Object3D,
   texture: THREE.CanvasTexture,
   uniforms: SharedSceneUniformsHandle,
-  registerTexture?: (tex: THREE.Texture) => void,
+  ownedTextures?: THREE.Texture[],
 ): boolean {
-  let updated = false;
-  const replaceMaterial = (mat: THREE.Material): THREE.Material => {
+  let anyUpdated = false;
+  const visitedMeshes = new Set<THREE.Object3D>();
+  const disposedOldMaps = new Set<THREE.Texture>();
+
+  const pruneAndDisposeOldMap = (oldMap: THREE.Texture | null | undefined) => {
+    if (!oldMap || oldMap === texture || disposedOldMaps.has(oldMap)) return;
+    if (oldMap.userData?.isSignboardCanvas || oldMap.userData?.ownsTexture) {
+      disposedOldMaps.add(oldMap);
+      oldMap.dispose();
+      if (ownedTextures) {
+        const idx = ownedTextures.indexOf(oldMap);
+        if (idx >= 0) ownedTextures.splice(idx, 1);
+      }
+    }
+  };
+
+  const replaceMaterial = (mat: THREE.Material): { mat: THREE.Material; replaced: boolean } => {
     if (!mat || typeof mat !== 'object' || mat.userData?.isSignboardFace === false) {
-      return mat;
+      return { mat, replaced: false };
     }
     const toonSpec = mat.userData?.toonSpec as
       | {
@@ -432,10 +450,7 @@ function applyCanvasTextureToTarget(
         }
       | undefined;
     if (toonSpec) {
-      const oldMap = toonSpec.map;
-      if (oldMap?.userData?.isSignboardCanvas) {
-        oldMap.dispose();
-      }
+      pruneAndDisposeOldMap(toonSpec.map);
       const nextMat = createManagedMaterial({
         kind: 'toon',
         color: '#FFFFFF',
@@ -454,14 +469,10 @@ function applyCanvasTextureToTarget(
       if (mat.userData?.ownsSignboardMat) {
         mat.dispose();
       }
-      updated = true;
-      return nextMat;
+      return { mat: nextMat, replaced: true };
     }
     if ('map' in mat) {
-      const oldMap = (mat as THREE.MeshBasicMaterial).map;
-      if (oldMap?.userData?.isSignboardCanvas) {
-        oldMap.dispose();
-      }
+      pruneAndDisposeOldMap((mat as THREE.MeshBasicMaterial).map);
       const cloned = mat.clone();
       (cloned as THREE.MeshBasicMaterial).map = texture;
       cloned.userData.isSignboardFace = true;
@@ -470,42 +481,51 @@ function applyCanvasTextureToTarget(
       if (mat.userData?.ownsSignboardMat) {
         mat.dispose();
       }
-      updated = true;
-      return cloned;
+      return { mat: cloned, replaced: true };
     }
-    return mat;
+    return { mat, replaced: false };
   };
 
-  const updateMesh = (mesh: THREE.Mesh) => {
+  const updateMesh = (mesh: THREE.Mesh): boolean => {
+    if (visitedMeshes.has(mesh)) return false;
+    visitedMeshes.add(mesh);
     const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-    const nextMats = mats.map(replaceMaterial);
-    if (updated) {
+    let meshUpdated = false;
+    const nextMats = mats.map((m) => {
+      const res = replaceMaterial(m);
+      if (res.replaced) meshUpdated = true;
+      return res.mat;
+    });
+    if (meshUpdated) {
       mesh.material = Array.isArray(mesh.material) ? nextMats : nextMats[0];
+      anyUpdated = true;
     }
+    return meshUpdated;
   };
 
   if (target instanceof THREE.Mesh && !target.userData.isOutline) {
     updateMesh(target);
   }
   target.traverse((node) => {
+    if (node === target || visitedMeshes.has(node)) return;
     if (node instanceof THREE.Mesh && !node.userData.isOutline && node.userData.isSignboardFace) {
       updateMesh(node);
     }
   });
-  if (!updated) {
+  if (!anyUpdated) {
     target.traverse((node) => {
-      if (updated) return;
+      if (anyUpdated || node === target || visitedMeshes.has(node)) return;
       if (node instanceof THREE.Mesh && !node.userData.isOutline) {
         updateMesh(node);
       }
     });
   }
-  if (updated) {
-    registerTexture?.(texture);
+  if (anyUpdated) {
+    ownedTextures?.push(texture);
   } else {
     texture.dispose();
   }
-  return updated;
+  return anyUpdated;
 }
 
 function resolveCanvasHost(
@@ -661,6 +681,7 @@ export function createTinyVerseEngine(
       styleState.uniforms.setSnowAmount(weather.snowAmount);
       styleState.uniforms.setWindowEmissive(combined.windowEmissive);
       styleState.backdrop?.setColors(combined.bgTop, combined.bgBottom);
+      styleState.sun?.setState(computeSunState(mood, weather, currentMood));
       styleState.clouds?.setAppearance(
         weather.cloudOpacity,
         weather.cloudScale,
@@ -715,8 +736,15 @@ export function createTinyVerseEngine(
   };
 
   const releaseItemTextures = (item: MountedSceneRecord): void => {
+    const disposed = new Set<THREE.Texture>();
     for (const tex of item.textures) {
-      if (tex.userData?.isTextureView) {
+      if (disposed.has(tex)) continue;
+      if (
+        tex.userData?.isTextureView ||
+        tex.userData?.ownsTexture ||
+        tex.userData?.isSignboardCanvas
+      ) {
+        disposed.add(tex);
         tex.dispose();
       }
     }
@@ -966,7 +994,7 @@ export function createTinyVerseEngine(
       updateSignboardCanvas: (target, signboard) => {
         const tex = createSignboardCanvasSurface(signboard, { palette: spec.palette });
         if (!tex) return false;
-        return applyCanvasTextureToTarget(target, tex, uniforms, (t) => ownedTextures.push(t));
+        return applyCanvasTextureToTarget(target, tex, uniforms, ownedTextures);
       },
       onWarning: (msg) => emit('warning', msg),
     };
@@ -1005,6 +1033,11 @@ export function createTinyVerseEngine(
           disposeObjectTree(rec.node);
           for (const uri of rec.textureUris) assetResolver.releaseTexture(uri);
         }
+        for (const prevRec of attachmentsById.values()) {
+          disposeObjectTree(prevRec.node);
+          for (const uri of prevRec.textureUris) assetResolver.releaseTexture(uri);
+        }
+        attachmentsById.clear();
         disposeObjectTree(root);
         for (const tex of ownedTextures) tex.dispose();
         for (const uri of textureUris) assetResolver.releaseTexture(uri);
@@ -1095,25 +1128,142 @@ export function createTinyVerseEngine(
     return record;
   };
 
-  const applyL1Updates = (item: MountedSceneRecord, nextSpec: TinySceneSpec): void => {
+  const applyPaletteToLiveMaterials = (
+    item: MountedSceneRecord,
+    prevPalette: PaletteSpec,
+    nextPalette: PaletteSpec,
+  ): void => {
+    const colorMap = new Map<string, string>();
+    const mapRole = (prevHex: string, nextHex: string) => {
+      const a = prevHex.toLowerCase();
+      if (a !== nextHex.toLowerCase()) colorMap.set(a, nextHex);
+    };
+    mapRole(prevPalette.primary, nextPalette.primary);
+    mapRole(prevPalette.secondary, nextPalette.secondary);
+    mapRole(prevPalette.accent, nextPalette.accent);
+    mapRole(prevPalette.ink, nextPalette.ink);
+    const inkChanged = prevPalette.ink.toLowerCase() !== nextPalette.ink.toLowerCase();
+
+    const outlineReplacements = new Map<THREE.Material, THREE.Material>();
+    const toonReplacements = new Map<THREE.Material, THREE.Material>();
+    const oldToDispose = new Set<THREE.Material>();
+
+    item.root.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh)) return;
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      let changed = false;
+      const nextMats = mats.map((m) => {
+        if (!m || typeof m !== 'object') return m;
+        const outlineMeta = m.userData?.outlineSpec as
+          | { inkHex: string; widthMultiplier: number; usesSharedUniforms: boolean }
+          | undefined;
+        if (inkChanged && outlineMeta?.usesSharedUniforms) {
+          let nextOutline = outlineReplacements.get(m);
+          if (!nextOutline) {
+            nextOutline = createSharedOutlineMaterial(
+              nextPalette.ink,
+              uniforms,
+              outlineMeta.widthMultiplier,
+            );
+            outlineReplacements.set(m, nextOutline);
+            oldToDispose.add(m);
+          }
+          changed = true;
+          return nextOutline;
+        }
+        const toonSpec = m.userData?.toonSpec as
+          | {
+              color: string;
+              preserveMapBrightness: number;
+              receiveSnow: boolean;
+              hasMap: boolean;
+              transparent: boolean;
+              opacity: number;
+              alphaTest: number;
+              side: THREE.Side;
+              depthWrite: boolean;
+            }
+          | undefined;
+        if (toonSpec && !toonSpec.hasMap) {
+          const mappedHex = colorMap.get(toonSpec.color.toLowerCase());
+          if (mappedHex) {
+            let nextToon = toonReplacements.get(m);
+            if (!nextToon) {
+              nextToon = createManagedMaterial({
+                kind: 'toon',
+                color: mappedHex,
+                uniforms,
+                preserveMapBrightness: toonSpec.preserveMapBrightness,
+                receiveSnow: toonSpec.receiveSnow,
+                transparent: toonSpec.transparent,
+                opacity: toonSpec.opacity,
+                alphaTest: toonSpec.alphaTest,
+                side: toonSpec.side,
+                depthWrite: toonSpec.depthWrite,
+              });
+              toonReplacements.set(m, nextToon);
+              oldToDispose.add(m);
+            }
+            changed = true;
+            return nextToon;
+          }
+        }
+        return m;
+      });
+      if (changed) {
+        obj.material = Array.isArray(obj.material) ? nextMats : nextMats[0];
+      }
+    });
+
+    for (const oldMat of oldToDispose) {
+      oldMat.dispose();
+    }
+  };
+
+  const applyL1Updates = (
+    item: MountedSceneRecord,
+    prevSpec: TinySceneSpec,
+    nextSpec: TinySceneSpec,
+  ): void => {
+    const envChanged = !deepEqual(prevSpec.environment, nextSpec.environment);
+    const paletteChanged = !deepEqual(prevSpec.palette, nextSpec.palette);
     item.spec = nextSpec;
-    syncMoodWeatherFromSpec(nextSpec, true);
-    if (activeStyle && activeStyleState !== null) {
+
+    if (envChanged) {
+      syncMoodWeatherFromSpec(nextSpec, true);
+    }
+    if (paletteChanged) {
+      applyPaletteToLiveMaterials(item, prevSpec.palette, nextSpec.palette);
+    }
+    if ((envChanged || paletteChanged) && activeStyle && activeStyleState !== null) {
       activeStyle.applyEnvironment?.(activeStyleState, nextSpec.environment, nextSpec.palette);
       if (isToonStyleState(activeStyleState) && activeStyleState.backdrop) {
         activeStyleState.backdrop.mesh.visible = backdropVisible;
       }
     }
-    for (const [surfaceId, surf] of Object.entries(nextSpec.surfaces ?? {})) {
-      if (!surf.textCanvas) continue;
+
+    let anyTextChanged = false;
+    const surfaceIds = new Set([
+      ...Object.keys(prevSpec.surfaces ?? {}),
+      ...Object.keys(nextSpec.surfaces ?? {}),
+    ]);
+    for (const surfaceId of surfaceIds) {
+      const prevText = prevSpec.surfaces?.[surfaceId]?.textCanvas;
+      const nextText = nextSpec.surfaces?.[surfaceId]?.textCanvas;
+      if (!nextText) continue;
+      if (!paletteChanged && deepEqual(prevText, nextText)) continue;
+      anyTextChanged = true;
       const target = item.signboardTargets.get(surfaceId);
       if (!target) continue;
-      const tex = createSignboardCanvasSurface(surf.textCanvas, { palette: nextSpec.palette });
+      const tex = createSignboardCanvasSurface(nextText, { palette: nextSpec.palette });
       if (tex) {
-        applyCanvasTextureToTarget(target, tex, uniforms, (t) => item.textures.push(t));
+        applyCanvasTextureToTarget(target, tex, uniforms, item.textures);
       }
     }
-    uniformUpdates += 1;
+
+    if (envChanged || paletteChanged || anyTextChanged) {
+      uniformUpdates += 1;
+    }
   };
 
   const notifyAddonsSpecChange = (spec: TinySceneSpec, dirty: ReconcileDirtyLevel): void => {
@@ -1138,18 +1288,19 @@ export function createTinyVerseEngine(
   const init = async (): Promise<BackendKind> => {
     if (initialized && backend) return backend;
 
+    let candidate: RendererLike;
     if (options.rendererFactory) {
       if (!canvas) {
         throw new Error('TinyVerseEngine requires a canvas element');
       }
-      renderer = options.rendererFactory({
+      candidate = options.rendererFactory({
         canvas,
         antialias: true,
         alpha: true,
         forceWebGL: Boolean(options.forceWebGL),
       });
-      await renderer.init();
-      backend = detectBackend(renderer);
+      await candidate.init();
+      backend = detectBackend(candidate);
     } else {
       if (!canvas) {
         throw new Error('TinyVerseEngine requires a canvas element or DOM host');
@@ -1162,7 +1313,7 @@ export function createTinyVerseEngine(
           forceWebGL,
         }) as unknown as RendererLike;
 
-      let candidate = makeReal(Boolean(options.forceWebGL));
+      candidate = makeReal(Boolean(options.forceWebGL));
       try {
         await candidate.init();
       } catch (err) {
@@ -1182,13 +1333,20 @@ export function createTinyVerseEngine(
           throw err;
         }
       }
-      renderer = candidate;
       backend = detectBackend(candidate);
     }
 
     if (loadGate.isDisposed()) {
+      try {
+        candidate.dispose();
+      } catch {
+        // Ignore disposal error from renderer init completing after dispose()
+      }
+      renderer = null;
       return backend;
     }
+
+    renderer = candidate;
 
     renderer.setClearColor(0x000000, 0);
     initialized = true;
@@ -1254,8 +1412,8 @@ export function createTinyVerseEngine(
       return 'none';
     }
 
-    if (dirty === 'L1_UNIFORM' && active) {
-      applyL1Updates(active, nextSpec);
+    if (dirty === 'L1_UNIFORM' && active && prevSpec) {
+      applyL1Updates(active, prevSpec, nextSpec);
       notifyAddonsSpecChange(nextSpec, 'L1_UNIFORM');
       emit('specChange', { spec: nextSpec, dirty: 'L1_UNIFORM' });
       if (initialized && !loadGate.isDisposed()) {
@@ -1268,24 +1426,11 @@ export function createTinyVerseEngine(
       const token = loadGate.next();
       const diff = diffAttachments(prevSpec.attachments, nextSpec.attachments);
       const outlineMat = createSharedOutlineMaterial(nextSpec.palette.ink, uniforms);
-
-      // Remove deleted and updated attachments first
       const toRemove = [...diff.removed, ...diff.updated.map((u) => u.prev)];
-      for (const rem of toRemove) {
-        const rec = active.attachmentsById.get(rem.id);
-        if (!rec) continue;
-        active.attachmentsGroup.remove(rec.node);
-        disposeObjectTree(rec.node);
-        for (const uri of rec.textureUris) assetResolver.releaseTexture(uri);
-        active.attachmentsById.delete(rem.id);
-        if (rec.rig) {
-          const idx = active.rigs.indexOf(rec.rig);
-          if (idx >= 0) active.rigs.splice(idx, 1);
-        }
-      }
-
-      // Mount newly added and updated attachments
       const toAdd = [...diff.added, ...diff.updated.map((u) => u.next)];
+
+      // Stage all async additions BEFORE mutating or disposing live attachments (atomic swap)
+      const stagedAdditions: MountedAttachmentRecord[] = [];
       for (const att of toAdd) {
         const rec = await mountSingleAttachment(
           att,
@@ -1301,16 +1446,43 @@ export function createTinyVerseEngine(
             disposeObjectTree(rec.node);
             for (const uri of rec.textureUris) assetResolver.releaseTexture(uri);
           }
+          for (const staged of stagedAdditions) {
+            disposeObjectTree(staged.node);
+            for (const uri of staged.textureUris) assetResolver.releaseTexture(uri);
+          }
+          outlineMat.dispose();
           return 'none';
         }
         if (rec) {
-          active.attachmentsById.set(att.id, rec);
-          active.attachmentsGroup.add(rec.node);
-          if (rec.rig) active.rigs.push(rec.rig);
+          stagedAdditions.push(rec);
         }
       }
 
-      applyL1Updates(active, nextSpec);
+      if (stagedAdditions.length === 0) {
+        outlineMat.dispose();
+      }
+
+      // Apply removals and staged additions synchronously once token is confirmed current
+      for (const rem of toRemove) {
+        const rec = active.attachmentsById.get(rem.id);
+        if (!rec) continue;
+        active.attachmentsGroup.remove(rec.node);
+        disposeObjectTree(rec.node);
+        for (const uri of rec.textureUris) assetResolver.releaseTexture(uri);
+        active.attachmentsById.delete(rem.id);
+        if (rec.rig) {
+          const idx = active.rigs.indexOf(rec.rig);
+          if (idx >= 0) active.rigs.splice(idx, 1);
+        }
+      }
+
+      for (const rec of stagedAdditions) {
+        active.attachmentsById.set(rec.spec.id, rec);
+        active.attachmentsGroup.add(rec.node);
+        if (rec.rig) active.rigs.push(rec.rig);
+      }
+
+      applyL1Updates(active, prevSpec, nextSpec);
       attachmentReconciles += 1;
       orientBillboardsToward(active.rigs, active.root.position, camera.position);
       pickSyncFn?.();
@@ -1400,7 +1572,7 @@ export function createTinyVerseEngine(
       const target = item.signboardTargets.get(surfaceId);
       if (target) {
         const tex = createSignboardCanvasSurface(next, { palette: item.spec.palette });
-        if (tex && applyCanvasTextureToTarget(target, tex, uniforms, (t) => item.textures.push(t))) {
+        if (tex && applyCanvasTextureToTarget(target, tex, uniforms, item.textures)) {
           updated = true;
         }
       } else {
@@ -1519,7 +1691,7 @@ export function createTinyVerseEngine(
     const rawDpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
     const dpr =
       pixelRatio !== undefined
-        ? Math.max(1, pixelRatio)
+        ? Math.max(0.1, pixelRatio)
         : computeEffectivePixelRatio(viewportWidth, viewportHeight, rawDpr, pixelRatioCap);
     renderer?.setPixelRatio(dpr);
     renderer?.setSize(viewportWidth, viewportHeight, false);
@@ -1729,7 +1901,10 @@ export function createTinyVerseEngine(
     clearMounted();
     disposeActiveStyle();
     assetResolver.disposeAll();
-    renderer?.dispose();
+    if (initialized && renderer) {
+      renderer.dispose();
+      renderer = null;
+    }
     if (ownsCanvas && canvas && canvas.parentElement) {
       canvas.parentElement.removeChild(canvas);
     }
