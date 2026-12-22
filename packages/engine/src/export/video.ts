@@ -266,27 +266,32 @@ export async function exportShowcaseVideo(
       engine.setMood('day', true);
       let lastMood: MoodId = 'day';
 
-      return exportCanvasToMp4({
-        canvas,
-        fps,
-        totalFrames,
-        onProgress: options.onProgress,
-        renderFrame: (frameIndex) => {
-          const tSec = totalFrames === 1 ? 0 : (frameIndex / (totalFrames - 1)) * durationSec;
-          const frame = computeShowcaseFrameState(tSec, durationSec);
-          if (frame.mood !== lastMood) {
-            engine.setMood(frame.mood, false);
-            lastMood = frame.mood;
-          }
-          engine.setCameraPose({
-            azimuthRad: frame.azimuthRad,
-            elevationRad: frame.elevationRad,
-            zoom: 1,
-          });
-          engine.step(dt);
-          engine.renderOnce();
-        },
-      });
+      engine.runBeforeSnapshotHooks?.();
+      try {
+        return await exportCanvasToMp4({
+          canvas,
+          fps,
+          totalFrames,
+          onProgress: options.onProgress,
+          renderFrame: (frameIndex) => {
+            const tSec = totalFrames === 1 ? 0 : (frameIndex / (totalFrames - 1)) * durationSec;
+            const frame = computeShowcaseFrameState(tSec, durationSec);
+            if (frame.mood !== lastMood) {
+              engine.setMood(frame.mood, false);
+              lastMood = frame.mood;
+            }
+            engine.setCameraPose({
+              azimuthRad: frame.azimuthRad,
+              elevationRad: frame.elevationRad,
+              zoom: 1,
+            });
+            engine.step(dt);
+            engine.renderOnce();
+          },
+        });
+      } finally {
+        engine.runAfterSnapshotHooks?.();
+      }
     },
   );
 }

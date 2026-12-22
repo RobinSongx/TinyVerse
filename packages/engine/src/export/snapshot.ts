@@ -119,8 +119,13 @@ export async function renderSnapshot(
     async () => {
       engine.setRenderPaused(true);
       applySnapshotSetup(engine, options);
-      engine.renderOnce();
-      return captureCanvasBlob(canvas, mimeType, options.quality);
+      engine.runBeforeSnapshotHooks?.();
+      try {
+        engine.renderOnce();
+        return await captureCanvasBlob(canvas, mimeType, options.quality);
+      } finally {
+        engine.runAfterSnapshotHooks?.();
+      }
     },
   );
 }
@@ -151,13 +156,18 @@ export async function renderMoodPack(
     async () => {
       engine.setRenderPaused(true);
       applySnapshotSetup(engine, options);
-      const pack: Partial<Record<MoodId, Blob>> = {};
-      for (const mood of moods) {
-        engine.setMood(mood, true);
-        engine.renderOnce();
-        pack[mood] = await captureCanvasBlob(canvas, mimeType, options.quality);
+      engine.runBeforeSnapshotHooks?.();
+      try {
+        const pack: Partial<Record<MoodId, Blob>> = {};
+        for (const mood of moods) {
+          engine.setMood(mood, true);
+          engine.renderOnce();
+          pack[mood] = await captureCanvasBlob(canvas, mimeType, options.quality);
+        }
+        return pack;
+      } finally {
+        engine.runAfterSnapshotHooks?.();
       }
-      return pack;
     },
   );
 }

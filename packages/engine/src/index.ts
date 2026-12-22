@@ -62,6 +62,7 @@ export {
   withSnapshotState,
   type AttachmentDiff,
   type ReconcileDirtyLevel,
+  type SpecDiffCapabilities,
 } from './reconciler';
 
 export {

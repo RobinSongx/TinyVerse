@@ -13,6 +13,7 @@ import {
   createTinyVerseEngine,
   type EngineAddonHost,
 } from '@tinyverse/engine';
+import { renderMoodPack, renderSnapshot } from '@tinyverse/engine/export';
 import {
   createBillboardCutoutRig,
   createExtrudedCutoutMesh,
@@ -505,18 +506,24 @@ describe('multi-addon hooks, snapshot wrapping, SurfaceDescriptor, and updateSpe
     expect(events).toEqual(['before', 'after']);
     shouldThrow = false;
 
-    // captureViewState -> renderOnce -> restoreViewState round-trips projection & cameraDistance
+    // captureViewState and restoreViewState are pure (no side-effect hook latching)
     events.length = 0;
     const saved = engine.captureViewState();
     expect(saved.projection).toBe('perspective');
     expect(saved.cameraFovDeg).toBe(40);
     expect(saved.cameraDistance).toBeGreaterThan(0);
-    expect(events).toEqual(['before']);
+    expect(events).toEqual([]);
 
+    // Explicit bracket suppresses double-firing inside renderOnce and unwinds once
+    engine.runBeforeSnapshotHooks();
     engine.renderOnce();
     expect(events).toEqual(['before']);
+    engine.runAfterSnapshotHooks();
+    engine.runAfterSnapshotHooks(); // idempotent when depth is already 0
+    expect(events).toEqual(['before', 'after']);
 
-    // Mutate projection via loading a toon spec (orthographic) or camera preset
+    // Switch projection to orthographic via restoreViewState without firing snapshot hooks
+    events.length = 0;
     const alteredDistance = saved.cameraDistance! * 1.5;
     engine.restoreViewState({
       ...saved,
@@ -524,9 +531,8 @@ describe('multi-addon hooks, snapshot wrapping, SurfaceDescriptor, and updateSpe
       cameraDistance: 8.0,
     });
     expect(engine.getProjection()).toBe('orthographic');
-    expect(events).toEqual(['before', 'after']);
+    expect(events).toEqual([]);
 
-    events.length = 0;
     const savedPersp = {
       ...saved,
       projection: 'perspective' as const,
@@ -548,6 +554,307 @@ describe('multi-addon hooks, snapshot wrapping, SurfaceDescriptor, and updateSpe
     expect(Number.isFinite(camPos.y)).toBe(true);
     expect(Number.isFinite(camPos.z)).toBe(true);
     expect(camPos.y).toBeGreaterThan(camPos.z);
+
+    engine.dispose();
+  });
+
+  it('isolates snapshot hook errors and only exits previously entered hooks', async () => {
+    const canvas = makeFakeCanvas();
+    const renderer = makeFakeRenderer();
+    const engine = createTinyVerseEngine(canvas, { rendererFactory: () => renderer });
+    await engine.init();
+
+    const log: string[] = [];
+    const throwInAfter1 = true;
+    engine.useAddon({
+      id: 'h1',
+      attach(host) {
+        const unsub = host.registerAddonHooks({
+          onBeforeSnapshot: () => {
+            log.push('h1:before');
+          },
+          onAfterSnapshot: () => {
+            log.push('h1:after');
+            if (throwInAfter1) throw new Error('h1 cleanup boom');
+          },
+        });
+        return { unsub };
+      },
+      dispose(s) {
+        s.unsub();
+      },
+    });
+    engine.useAddon({
+      id: 'h2',
+      attach(host) {
+        const unsub = host.registerAddonHooks({
+          onBeforeSnapshot: () => {
+            log.push('h2:before');
+            throw new Error('h2 enter boom');
+          },
+          onAfterSnapshot: () => {
+            log.push('h2:after');
+          },
+        });
+        return { unsub };
+      },
+      dispose(s) {
+        s.unsub();
+      },
+    });
+    engine.useAddon({
+      id: 'h3',
+      attach(host) {
+        const unsub = host.registerAddonHooks({
+          onBeforeSnapshot: () => log.push('h3:before'),
+          onAfterSnapshot: () => log.push('h3:after'),
+        });
+        return { unsub };
+      },
+      dispose(s) {
+        s.unsub();
+      },
+    });
+
+    // h2 throws on enter: only h1's onAfterSnapshot runs (its error is isolated), original h2 error rethrows
+    expect(() => engine.runBeforeSnapshotHooks()).toThrow('h2 enter boom');
+    expect(log).toEqual(['h1:before', 'h2:before', 'h1:after']);
+
+    // Depth must be reset to 0 so subsequent runAfterSnapshotHooks is a no-op
+    log.length = 0;
+    engine.runAfterSnapshotHooks();
+    expect(log).toEqual([]);
+
+    engine.dispose();
+  });
+
+  it('runs remaining onAfterSnapshot hooks when an earlier exit hook throws', async () => {
+    const canvas = makeFakeCanvas();
+    const renderer = makeFakeRenderer();
+    const engine = createTinyVerseEngine(canvas, { rendererFactory: () => renderer });
+    await engine.init();
+
+    const log: string[] = [];
+    engine.useAddon({
+      id: 'a',
+      attach(host) {
+        const unsub = host.registerAddonHooks({
+          onBeforeSnapshot: () => log.push('a:before'),
+          onAfterSnapshot: () => log.push('a:after'),
+        });
+        return { unsub };
+      },
+      dispose(s) {
+        s.unsub();
+      },
+    });
+    engine.useAddon({
+      id: 'b',
+      attach(host) {
+        const unsub = host.registerAddonHooks({
+          onBeforeSnapshot: () => log.push('b:before'),
+          onAfterSnapshot: () => {
+            log.push('b:after');
+            throw new Error('b cleanup boom');
+          },
+        });
+        return { unsub };
+      },
+      dispose(s) {
+        s.unsub();
+      },
+    });
+
+    engine.runBeforeSnapshotHooks();
+    expect(() => engine.runAfterSnapshotHooks()).toThrow('b cleanup boom');
+    expect(log).toEqual(['a:before', 'b:before', 'b:after', 'a:after']);
+
+    engine.dispose();
+  });
+
+  it('brackets renderSnapshot and renderMoodPack with snapshot hooks once each', async () => {
+    const canvas = makeFakeCanvas();
+    (canvas as unknown as { toBlob: (cb: BlobCallback, type?: string) => void }).toBlob = (
+      cb,
+      type,
+    ) => {
+      cb(new Blob(['img'], { type: type ?? 'image/png' }));
+    };
+    const renderer = makeFakeRenderer();
+    const engine = createTinyVerseEngine(canvas, { rendererFactory: () => renderer });
+    const log: string[] = [];
+    engine.useAddon({
+      id: 'gizmo',
+      attach(host) {
+        const unsub = host.registerAddonHooks({
+          onBeforeSnapshot: () => log.push('before'),
+          onAfterSnapshot: () => log.push('after'),
+        });
+        return { unsub };
+      },
+      dispose(s) {
+        s.unsub();
+      },
+    });
+    await engine.init();
+    await engine.loadSpec(makeBaseSpec(), { animateEntrance: false });
+
+    log.length = 0;
+    await renderSnapshot(engine, { mood: 'day', transparent: true });
+    // Export bracket fires before/after once; post-restore renderOnce wraps its own frame safely
+    expect(log).toEqual(['before', 'after', 'before', 'after']);
+
+    log.length = 0;
+    await renderMoodPack(engine, { transparent: true });
+    // All 3 mood renders share a single before/after bracket (+ 1 post-restore renderOnce wrap)
+    expect(log).toEqual(['before', 'after', 'before', 'after']);
+
+    engine.dispose();
+  });
+
+  it('does not double-scale perspective framing on setCameraPreset (immediate and animated)', async () => {
+    const canvas = makeFakeCanvas(800, 600);
+    const renderer = makeFakeRenderer();
+    const engine = createTinyVerseEngine(canvas, { rendererFactory: () => renderer });
+    engine.getRegistries().registerStyle({
+      id: 'studio',
+      preferredProjection: 'perspective',
+      cameraFovDeg: 40,
+      setup: () => ({}),
+    });
+
+    let hostRef: EngineAddonHost | null = null;
+    engine.useAddon({
+      id: 'probe',
+      attach(host) {
+        hostRef = host;
+        return {};
+      },
+    });
+
+    await engine.init();
+    const rigCheck = createCameraRig({ projection: 'perspective', fovDeg: 40 });
+    const tanHalfFov = Math.tan(THREE.MathUtils.degToRad(20));
+
+    // Small container -> fitHalf = 0.45 (pose.zoom > 1 in ortho, must stay zoom=1 in perspective)
+    await engine.loadSpec(
+      makeBaseSpec({
+        style: 'studio',
+        container: {
+          shape: 'parametric_tiers',
+          tiers: [{ radius: 0.2, height: 0.12, shape: 'round', color: '#FFFFFF' }],
+        },
+        plinth: undefined,
+        layout: undefined,
+        topper: undefined,
+        attachments: [],
+      }),
+      { animateEntrance: false },
+    );
+    const smallMounted = hostRef!.getMounted()[0];
+    const smallPose = rigCheck.computePresetPose('front', smallMounted.restingWorldBox);
+    const expectedSmallHalfH = smallPose.distance * tanHalfFov;
+
+    engine.setCameraPreset('front', true);
+    const smallCam = hostRef!.camera as THREE.PerspectiveCamera;
+    expect(smallCam.zoom).toBe(1);
+    const smallTarget = new THREE.Vector3(...smallPose.target);
+    const actualSmallHalfH = (smallCam.position.distanceTo(smallTarget) * tanHalfFov) / smallCam.zoom;
+    expect(actualSmallHalfH).toBeCloseTo(expectedSmallHalfH, 4);
+
+    // Animated preset from zoomed-in state converges to zoom=1 and exact distance (no double scaling)
+    engine.setCameraPose({ azimuthRad: 0.8, elevationRad: 0.35, zoom: 1.4 });
+    engine.setCameraPreset('back', false);
+    for (let i = 0; i < 20; i++) engine.step(0.03);
+    const backPose = rigCheck.computePresetPose('back', smallMounted.restingWorldBox);
+    expect(smallCam.zoom).toBeCloseTo(1, 4);
+    expect(smallCam.position.distanceTo(new THREE.Vector3(...backPose.target))).toBeCloseTo(
+      backPose.distance,
+      4,
+    );
+
+    // Large container -> fitHalf = 1.2 (pose.zoom < 1 in ortho, must stay zoom=1 in perspective)
+    await engine.loadSpec(
+      makeBaseSpec({
+        style: 'studio',
+        container: {
+          shape: 'parametric_tiers',
+          tiers: [{ radius: 1.4, height: 1.2, shape: 'round', color: '#FFFFFF' }],
+        },
+        layout: undefined,
+        topper: undefined,
+        attachments: [],
+      }),
+      { animateEntrance: false },
+    );
+    const largeMounted = hostRef!.getMounted()[0];
+    const largePose = rigCheck.computePresetPose('hero_45', largeMounted.restingWorldBox);
+    expect(largePose.zoom).toBeLessThan(1);
+
+    engine.setCameraPreset('hero_45', true);
+    const largeCam = hostRef!.camera as THREE.PerspectiveCamera;
+    expect(largeCam.zoom).toBe(1);
+    const actualLargeHalfH =
+      (largeCam.position.distanceTo(new THREE.Vector3(...largePose.target)) * tanHalfFov) /
+      largeCam.zoom;
+    expect(actualLargeHalfH).toBeCloseTo(largePose.distance * tanHalfFov, 4);
+
+    engine.dispose();
+  });
+
+  it('tracks live perspective camera distance after external dolly across captureViewState, setCameraPose, and animated presets', async () => {
+    const canvas = makeFakeCanvas(800, 600);
+    const renderer = makeFakeRenderer();
+    const engine = createTinyVerseEngine(canvas, { rendererFactory: () => renderer });
+    engine.getRegistries().registerStyle({
+      id: 'studio',
+      preferredProjection: 'perspective',
+      cameraFovDeg: 40,
+      setup: () => ({}),
+    });
+
+    let hostRef: EngineAddonHost | null = null;
+    engine.useAddon({
+      id: 'probe',
+      attach(host) {
+        hostRef = host;
+        return {};
+      },
+    });
+
+    await engine.init();
+    await engine.loadSpec(makeBaseSpec({ style: 'studio' }), { animateEntrance: false });
+
+    const beforeDolly = engine.captureViewState();
+    const target = new THREE.Vector3(...beforeDolly.cameraTarget);
+    const dir = hostRef!.camera.position.clone().sub(target).normalize();
+
+    // Simulate OrbitControls dolly directly moving PerspectiveCamera.position
+    const dolliedDist = 3.25;
+    hostRef!.camera.position.copy(target).addScaledVector(dir, dolliedDist);
+
+    const afterDolly = engine.captureViewState();
+    expect(afterDolly.cameraDistance).toBeCloseTo(dolliedDist, 4);
+
+    // setCameraPose must preserve the live dollied distance rather than snapping back to cached distance
+    engine.setCameraPose({ azimuthRad: Math.PI / 2, elevationRad: 0.4 });
+    expect(hostRef!.camera.position.distanceTo(target)).toBeCloseTo(dolliedDist, 4);
+
+    // Animated preset starts smoothly from live post-dolly distance
+    hostRef!.camera.position.copy(
+      target
+        .clone()
+        .add(
+          hostRef!.camera.position
+            .clone()
+            .sub(target)
+            .normalize()
+            .multiplyScalar(4.1),
+        ),
+    );
+    engine.setCameraPreset('front', false);
+    engine.step(0.02); // small step right at start of transition
+    expect(hostRef!.camera.position.distanceTo(target)).toBeGreaterThan(3.5);
 
     engine.dispose();
   });
@@ -607,7 +914,7 @@ describe('multi-addon hooks, snapshot wrapping, SurfaceDescriptor, and updateSpe
     engine.dispose();
   });
 
-  it('classifies appearance-only parametric_tiers and inscription edits as L1_UNIFORM and structural changes as L3_STRUCTURAL', () => {
+  it('gates parametric_tiers PBR/gradient and inscription L1 classification behind capability flags', () => {
     const base = makeBaseSpec({
       container: {
         shape: 'parametric_tiers',
@@ -627,37 +934,55 @@ describe('multi-addon hooks, snapshot wrapping, SurfaceDescriptor, and updateSpe
       },
     });
 
-    const colorAndPbr = structuredClone(base);
-    if (colorAndPbr.container.shape === 'parametric_tiers') {
-      colorAndPbr.container.tiers[0].color = '#FADADD';
-      colorAndPbr.container.tiers[0].gradient = true;
-      colorAndPbr.container.tiers[0].secondaryColor = '#FFF0F5';
-      colorAndPbr.container.tiers[0].roughness = 0.4;
-      colorAndPbr.container.tiers[0].sheen = 0.35;
+    // Solid color-only tier edit is live right now -> L1_UNIFORM by default
+    const colorOnly = structuredClone(base);
+    if (colorOnly.container.shape === 'parametric_tiers') {
+      colorOnly.container.tiers[0].color = '#FADADD';
     }
-    expect(classifySpecDiff(base, colorAndPbr)).toBe('L1_UNIFORM');
+    expect(classifySpecDiff(base, colorOnly)).toBe('L1_UNIFORM');
 
+    // Gradient / secondaryColor / roughness / sheen default to L3_STRUCTURAL until liveTierPbr=true
+    const pbrEdit = structuredClone(base);
+    if (pbrEdit.container.shape === 'parametric_tiers') {
+      pbrEdit.container.tiers[0].color = '#FADADD';
+      pbrEdit.container.tiers[0].gradient = true;
+      pbrEdit.container.tiers[0].secondaryColor = '#FFF0F5';
+      pbrEdit.container.tiers[0].roughness = 0.4;
+      pbrEdit.container.tiers[0].sheen = 0.35;
+    }
+    expect(classifySpecDiff(base, pbrEdit)).toBe('L3_STRUCTURAL');
+    expect(classifySpecDiff(base, pbrEdit, { liveTierPbr: true })).toBe('L1_UNIFORM');
+
+    // Inscription edit defaults to L3_STRUCTURAL until liveInscription=true
     const inscriptionEdit = structuredClone(base);
     inscriptionEdit.surfaces.inscription!.inscription!.text = 'Congrats!';
-    expect(classifySpecDiff(base, inscriptionEdit)).toBe('L1_UNIFORM');
+    expect(classifySpecDiff(base, inscriptionEdit)).toBe('L3_STRUCTURAL');
+    expect(classifySpecDiff(base, inscriptionEdit, { liveInscription: true })).toBe('L1_UNIFORM');
 
+    // Structural edits stay L3_STRUCTURAL even when both capability flags are enabled
     const radiusChanged = structuredClone(base);
     if (radiusChanged.container.shape === 'parametric_tiers') {
       radiusChanged.container.tiers[0].radius = 0.32;
     }
-    expect(classifySpecDiff(base, radiusChanged)).toBe('L3_STRUCTURAL');
+    expect(
+      classifySpecDiff(base, radiusChanged, { liveTierPbr: true, liveInscription: true }),
+    ).toBe('L3_STRUCTURAL');
 
     const shapeChanged = structuredClone(base);
     if (shapeChanged.container.shape === 'parametric_tiers') {
       shapeChanged.container.tiers[0].shape = 'heart';
     }
-    expect(classifySpecDiff(base, shapeChanged)).toBe('L3_STRUCTURAL');
+    expect(
+      classifySpecDiff(base, shapeChanged, { liveTierPbr: true, liveInscription: true }),
+    ).toBe('L3_STRUCTURAL');
 
     const tierCountChanged = structuredClone(base);
     if (tierCountChanged.container.shape === 'parametric_tiers') {
       tierCountChanged.container.tiers.push({ radius: 0.18, height: 0.1, shape: 'round' });
     }
-    expect(classifySpecDiff(base, tierCountChanged)).toBe('L3_STRUCTURAL');
+    expect(
+      classifySpecDiff(base, tierCountChanged, { liveTierPbr: true, liveInscription: true }),
+    ).toBe('L3_STRUCTURAL');
   });
 });
 

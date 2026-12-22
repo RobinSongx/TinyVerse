@@ -17,6 +17,11 @@ export const BASE_FRUSTUM_HALF = 0.64;
 export const MIN_HORIZONTAL_RATIO = 1.12;
 export const DEFAULT_MAX_BUFFER_PIXELS = 2_800_000;
 
+export interface SpecDiffCapabilities {
+  liveTierPbr?: boolean;
+  liveInscription?: boolean;
+}
+
 export interface AttachmentDiff {
   added: AttachmentSpec[];
   removed: AttachmentSpec[];
@@ -65,15 +70,21 @@ export function deepEqual(a: unknown, b: unknown): boolean {
 
 function stripL1SurfaceFields(
   surface: SurfaceSpec | undefined,
-): Omit<SurfaceSpec, 'textCanvas' | 'inscription'> {
+  capabilities: SpecDiffCapabilities,
+): Partial<SurfaceSpec> {
   if (!surface) return {};
-  const { textCanvas: _ignoredText, inscription: _ignoredInscription, ...rest } = surface;
+  if (capabilities.liveInscription) {
+    const { textCanvas: _ignoredText, inscription: _ignoredInscription, ...rest } = surface;
+    return rest;
+  }
+  const { textCanvas: _ignoredText, ...rest } = surface;
   return rest;
 }
 
 function classifyContainerDiff(
   prev: ContainerSpec,
   next: ContainerSpec,
+  capabilities: SpecDiffCapabilities,
 ): 'none' | 'L1_UNIFORM' | 'L3_STRUCTURAL' {
   if (deepEqual(prev, next)) return 'none';
   if (prev.shape !== 'parametric_tiers' || next.shape !== 'parametric_tiers') {
@@ -92,6 +103,15 @@ function classifyContainerDiff(
     ) {
       return 'L3_STRUCTURAL';
     }
+    if (
+      !capabilities.liveTierPbr &&
+      (a.gradient !== b.gradient ||
+        a.secondaryColor !== b.secondaryColor ||
+        a.roughness !== b.roughness ||
+        a.sheen !== b.sheen)
+    ) {
+      return 'L3_STRUCTURAL';
+    }
   }
   return 'L1_UNIFORM';
 }
@@ -99,18 +119,20 @@ function classifyContainerDiff(
 /**
  * Classifies the minimal GPU reconciliation channel required to transition from `prev` to `next`.
  * - `'none'`: no render-relevant differences
- * - `'L1_UNIFORM'`: palette, environment, `surfaces.*.textCanvas`, `surfaces.*.inscription`,
- *   or `parametric_tiers` color/gradient/roughness/sheen-only edits (zero rebuild)
+ * - `'L1_UNIFORM'`: palette, environment, `surfaces.*.textCanvas`, solid `parametric_tiers` color
+ *   edits, plus `parametric_tiers` PBR/gradient and `surfaces.*.inscription` when enabled via
+ *   `capabilities` (zero rebuild)
  * - `'L2_ATTACHMENTS'`: keyed attachment additions/removals/transforms only (zero static re-batch)
  * - `'L3_STRUCTURAL'`: kit, style, structural container, layout, topper, plinth, or surface map/color/tiling change
  */
 export function classifySpecDiff(
   prev: TinySceneSpec | null,
   next: TinySceneSpec,
+  capabilities: SpecDiffCapabilities = {},
 ): ReconcileDirtyLevel {
   if (!prev) return 'L3_STRUCTURAL';
 
-  const containerDiff = classifyContainerDiff(prev.container, next.container);
+  const containerDiff = classifyContainerDiff(prev.container, next.container, capabilities);
   if (
     prev.schemaVersion !== next.schemaVersion ||
     prev.id !== next.id ||
@@ -132,12 +154,18 @@ export function classifySpecDiff(
   for (const key of surfaceKeys) {
     const prevSurf = prev.surfaces?.[key];
     const nextSurf = next.surfaces?.[key];
-    if (!deepEqual(stripL1SurfaceFields(prevSurf), stripL1SurfaceFields(nextSurf))) {
+    if (
+      !deepEqual(
+        stripL1SurfaceFields(prevSurf, capabilities),
+        stripL1SurfaceFields(nextSurf, capabilities),
+      )
+    ) {
       return 'L3_STRUCTURAL';
     }
     if (
       !deepEqual(prevSurf?.textCanvas, nextSurf?.textCanvas) ||
-      !deepEqual(prevSurf?.inscription, nextSurf?.inscription)
+      (capabilities.liveInscription &&
+        !deepEqual(prevSurf?.inscription, nextSurf?.inscription))
     ) {
       hasL1SurfaceChange = true;
     }

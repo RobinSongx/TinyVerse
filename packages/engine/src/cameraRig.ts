@@ -44,7 +44,7 @@ export interface CameraRig {
   ): THREE.OrthographicCamera | THREE.PerspectiveCamera;
   getFovDeg(): number;
   updateViewport(width: number, height: number, frustumHalf: number): void;
-  getCameraDistance(): number;
+  getCameraDistance(target?: THREE.Vector3): number;
   setCameraDistance(distance: number, target?: THREE.Vector3): void;
   computePresetPose(preset: CameraPresetId, bounds?: THREE.Box3): CameraPresetPose;
 }
@@ -132,7 +132,14 @@ export function createCameraRig(initial: CameraRigOptions = {}): CameraRig {
     return projection === 'perspective' ? perspective : ortho;
   };
 
-  const getCameraDistance = (): number => {
+  const getCameraDistance = (target?: THREE.Vector3): number => {
+    if (projection === 'perspective' && target) {
+      const liveDist = perspective.position.distanceTo(target);
+      if (Number.isFinite(liveDist) && liveDist > 1e-4) {
+        perspectiveDistance = liveDist;
+        return liveDist;
+      }
+    }
     return projection === 'perspective' ? perspectiveDistance : orthoDistance;
   };
 
