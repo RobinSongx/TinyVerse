@@ -8,12 +8,12 @@
 
 **Tech Stack:** pnpm Workspaces, TypeScript 5.7, Vite 6, Three.js 0.187 (`three/webgpu` + `three/tsl`), `d3-contour`, `simplify-js`, `mediabunny` (dynamic import only), React 19 (elements wrapper & Studio only), Sharp (server AI image processing), Vitest 2.
 
-**Spec:** [2026-12-21-tinyverse-architecture-design.md](file:///Users/robin/code/TinyVerse/docs/plans/2026-12-21-tinyverse-architecture-design.md)
-**Reference Codebase:** `/Users/robin/code/micro-diorama` (extract & generalize battle-tested WebGPU/TSL engine, cutouts, street grid, and AI pipeline modules without copying SaaS auth/billing/credits code)
+**Spec:** [2026-12-21-tinyverse-architecture-design.md](../../plans/2026-12-21-tinyverse-architecture-design.md)
+**Reference Codebase:** `micro-diorama` (extract & generalize battle-tested WebGPU/TSL engine, cutouts, street grid, and AI pipeline modules without copying SaaS auth/billing/credits code)
 
 ## Global Constraints
 
-- **License & Open-Core boundary:** Entire repository is MIT open-source; zero Supabase Auth, credit ledgers, payment webhooks, or merchant CRM code may exist in `/Users/robin/code/TinyVerse`.
+- **License & Open-Core boundary:** Entire repository is MIT open-source; zero Supabase Auth, credit ledgers, payment webhooks, or merchant CRM code may exist in `TinyVerse`.
 - **Zero framework leakage:** `@tinyverse/schema` has zero DOM, React, or Three.js dependencies; `@tinyverse/engine` has zero React or `kits/*` imports.
 - **100% TSL & encapsulated materials:** Zero `ShaderMaterial`, `RawShaderMaterial`, `onBeforeCompile`, `compute(`, `renderAsync(`, or `computeAsync(` anywhere in the repo; `three/tsl` may only be imported inside `packages/engine/src/materials/`.
 - **Deterministic simulation:** `step(dtSeconds)` must never call `Date.now()` or `performance.now()`; `MAX_DT_SECONDS = 0.05`.
@@ -129,7 +129,7 @@ Expected: FAIL with missing exports from `@tinyverse/schema`.
 
 - [ ] **Step 3: Implement `@tinyverse/schema` modules**
 
-Implement `types.ts`, `coords.ts`, `validate.ts`, `migrate.ts`, `history.ts`, and re-export from `index.ts`. Reference `/Users/robin/code/micro-diorama/src/schema/{types,validate,iso}.ts` for exact clamping ranges and hex color sanitization rules while generalizing to v0.2 `ContainerSpec`, `SurfaceSpec` (with PBR `maps: { albedo, normal?, roughness?, metalness?, mask? }`), `AttachmentSpec` (`slot` + `surface` anchors), and plugin interfaces.
+Implement `types.ts`, `coords.ts`, `validate.ts`, `migrate.ts`, `history.ts`, and re-export from `index.ts`. Reference `micro-diorama/src/schema/{types,validate,iso}.ts` for exact clamping ranges and hex color sanitization rules while generalizing to v0.2 `ContainerSpec`, `SurfaceSpec` (with PBR `maps: { albedo, normal?, roughness?, metalness?, mask? }`), `AttachmentSpec` (`slot` + `surface` anchors), and plugin interfaces.
 
 - [ ] **Step 4: Run tests and typecheck to verify pass**
 
@@ -183,7 +183,7 @@ Expected: FAIL with missing modules.
 
 - [ ] **Step 3: Implement `AssetResolver`, internal TSL facade, `rounded_box` + `frustum`, GLB slots & static batcher**
 
-Port & clean up `smoothNormals.ts`, `outline.ts`, `staticBatcher.ts`, and TSL toon uniforms/materials from `/Users/robin/code/micro-diorama/src/engine/geometry/` and `src/engine/materials/toon.ts`. Implement true beveled `rounded_box` geometry using a rounded-rect `THREE.Shape` + `ExtrudeGeometry` (bevelEnabled, rotated upright so Y is height, normalized wrap UVs around the 4 vertical faces and clean top UV). Implement `AssetResolver` and `extractGlbSlots`.
+Port & clean up `smoothNormals.ts`, `outline.ts`, `staticBatcher.ts`, and TSL toon uniforms/materials from `micro-diorama/src/engine/geometry/` and `src/engine/materials/toon.ts`. Implement true beveled `rounded_box` geometry using a rounded-rect `THREE.Shape` + `ExtrudeGeometry` (bevelEnabled, rotated upright so Y is height, normalized wrap UVs around the 4 vertical faces and clean top UV). Implement `AssetResolver` and `extractGlbSlots`.
 
 - [ ] **Step 4: Run tests and boundary checks to verify pass**
 
@@ -237,7 +237,7 @@ Expected: FAIL with missing modules.
 
 - [ ] **Step 3: Implement cutout subpath and toon/studio style plugins**
 
-Port and generalize `cutouts/{atlas,contour,cutoutMesh}.ts` and `moods.ts`, `weather.ts`, `particles.ts`, `materials/{interiorWindow,backdrop,celestial,clouds}.ts` from `/Users/robin/code/micro-diorama/src/engine/`, routing all TSL node creation through `packages/engine/src/materials/` so the boundary test enforcing TSL encapsulation stays green.
+Port and generalize `cutouts/{atlas,contour,cutoutMesh}.ts` and `moods.ts`, `weather.ts`, `particles.ts`, `materials/{interiorWindow,backdrop,celestial,clouds}.ts` from `micro-diorama/src/engine/`, routing all TSL node creation through `packages/engine/src/materials/` so the boundary test enforcing TSL encapsulation stays green.
 
 - [ ] **Step 4: Run tests and boundary checks to verify pass**
 
@@ -342,7 +342,7 @@ Expected: FAIL with missing modules.
 
 - [ ] **Step 3: Implement export subpath and Web Component / React wrapper**
 
-Port `videoExport.ts` and `withSnapshotState` from `/Users/robin/code/micro-diorama/src/engine/` into `packages/engine/src/export/`, ensuring `mediabunny` is loaded exclusively via dynamic `import()`. Implement `<tiny-verse>` Custom Element and thin `<TinyVerseCanvas />` React wrapper in `packages/elements/`.
+Port `videoExport.ts` and `withSnapshotState` from `micro-diorama/src/engine/` into `packages/engine/src/export/`, ensuring `mediabunny` is loaded exclusively via dynamic `import()`. Implement `<tiny-verse>` Custom Element and thin `<TinyVerseCanvas />` React wrapper in `packages/elements/`.
 
 - [ ] **Step 4: Run tests and typecheck to verify pass**
 
@@ -401,7 +401,7 @@ Expected: FAIL with missing modules.
 
 - [ ] **Step 3: Implement `@tinyverse/ai` providers, post-processing, storage, Mode A & Mode B**
 
-Port and generalize `providers.mjs`, `pipeline.mjs`, `storage.mjs`, `rateLimit.mjs`, and `scripts/lib/atlasPipeline.mjs` from `/Users/robin/code/micro-diorama/` into typed TypeScript modules under `packages/ai/src/`, stripping all DrinkDiora-specific auth/credit dependencies and adding `modeB.ts` (3D-to-Photo img2img preview).
+Port and generalize `providers.mjs`, `pipeline.mjs`, `storage.mjs`, `rateLimit.mjs`, and `scripts/lib/atlasPipeline.mjs` from `micro-diorama/` into typed TypeScript modules under `packages/ai/src/`, stripping all DrinkDiora-specific auth/credit dependencies and adding `modeB.ts` (3D-to-Photo img2img preview).
 
 - [ ] **Step 4: Run tests and typecheck to verify pass**
 

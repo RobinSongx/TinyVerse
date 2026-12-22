@@ -1,11 +1,11 @@
 # TinyVerse（微境）— 开源 AI-Native WebGPU 2.5D/3D 场景与商品定制引擎架构设计
 
 - **日期**：2026-12-21
-- **仓库目录**：`/Users/robin/code/TinyVerse`
+- **仓库目录**：`TinyVerse`（根目录）
 - **开源协议**：MIT（Open-Core 边界：全仓纯开源，商业认证/点数/支付/商家后台留在下游私有业务仓）
 - **参考基线**：
-  - `/Users/robin/code/micro-diorama`（DrinkDiora，已验证 WebGPU/TSL、2.5D 立牌、街区、MP4 导出、93 个通过测试）
-  - `/Users/robin/code/SweetDraft`（甜稿，B2B2C 参数化蛋糕定制器 + 棚拍 PBR + AI 定妆 + 报价工单设计）
+  - `micro-diorama`（DrinkDiora，已验证 WebGPU/TSL、2.5D 立牌、街区、MP4 导出、93 个通过测试）
+  - `SweetDraft`（甜稿，B2B2C 参数化蛋糕定制器 + 棚拍 PBR + AI 定妆 + 报价工单设计）
 
 ---
 

@@ -94,7 +94,7 @@ export function ExportModal({
         : embedMode === 'editor'
           ? '  engine?.useAddon(createEditorAddon());\n'
           : '';
-    return `el.addEventListener('tinyverse-ready', () => {\n  const engine = el.getEngine();\n  engine?.registerKit(${kitSymbol});\n${addonLine}});`;
+    return `el.addEventListener('tinyverse-ready', () => {\n  const engine = el.getEngine();\n  engine?.getRegistries().registerKit(${kitSymbol});\n${addonLine}});`;
   }, [activeKit, embedMode]);
 
   if (!open) return null;
