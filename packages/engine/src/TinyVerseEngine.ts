@@ -5,13 +5,20 @@ import {
   type AddonPlugin,
   type AttachmentSpec,
   type BackendKind,
+  type CameraPresetId,
   type MoodId,
   type PaletteSpec,
   type SignboardSpec,
+  type SurfaceDescriptor,
   type TinySceneSpec,
   type WeatherId,
 } from '@tinyverse/schema';
 import { createAssetResolver, type AssetResolver, type AssetResolverStats } from './assets/resolver';
+import {
+  DEFAULT_PERSPECTIVE_FOV_DEG,
+  createCameraRig,
+  type CameraProjection,
+} from './cameraRig';
 import {
   createBillboardCutoutRig,
   createExtrudedCutoutMesh,
@@ -36,10 +43,10 @@ import {
   clampDeltaTime,
   classifySpecDiff,
   computeEffectivePixelRatio,
-  computeOrthoFrustum,
   computeSpringPop,
   deepEqual,
   diffAttachments,
+  easeInOutCubic,
   toSchemaDirtyLevel,
   type ReconcileDirtyLevel,
 } from './reconciler';
@@ -65,11 +72,18 @@ import {
   type WeatherValues,
 } from './styles/toon/index';
 
-const CAMERA_RADIUS = 8.0;
 const BASE_OUTLINE_WIDTH = 0.0095;
 const MOOD_TRANSITION_SEC = 0.6;
 const WEATHER_TRANSITION_SEC = 0.8;
+const PRESET_TRANSITION_SEC = 0.4;
 const DEFAULT_TARGET = new THREE.Vector3(0, 0.27, 0);
+
+function shortestAngleDelta(fromRad: number, toRad: number): number {
+  let diff = (toRad - fromRad) % (Math.PI * 2);
+  if (diff > Math.PI) diff -= Math.PI * 2;
+  if (diff < -Math.PI) diff += Math.PI * 2;
+  return diff;
+}
 
 export interface RendererLike {
   backend?: unknown;
@@ -232,6 +246,14 @@ export interface MountedSceneRecord {
   popDuration: number;
   hoverAmount: number;
   customSlots: Record<string, THREE.Matrix4>;
+  surfaceDescriptors: SurfaceDescriptor[];
+}
+
+export interface AddonLifecycleHooks {
+  onClear?: () => void;
+  onTriggerAttachment?: (id: string) => boolean;
+  onBeforeSnapshot?: () => void;
+  onAfterSnapshot?: () => void;
 }
 
 export interface CameraControlsBridge {
@@ -240,6 +262,7 @@ export interface CameraControlsBridge {
   syncAfterTeleport(): void;
   getTarget(): THREE.Vector3;
   setTarget(x: number, y: number, z: number): void;
+  setCamera?(camera: THREE.OrthographicCamera | THREE.PerspectiveCamera): void;
 }
 
 export interface EngineEventMap {
@@ -272,6 +295,9 @@ export interface EngineViewState {
   cameraTarget: [number, number, number];
   autoRotate: boolean;
   renderPaused: boolean;
+  projection?: CameraProjection;
+  cameraDistance?: number;
+  cameraFovDeg?: number;
 }
 
 export interface EngineStats {
@@ -297,7 +323,7 @@ export interface EngineAddonHost {
   canvas: HTMLCanvasElement | null;
   scene: THREE.Scene;
   worldGroup: THREE.Group;
-  camera: THREE.OrthographicCamera;
+  camera: THREE.OrthographicCamera | THREE.PerspectiveCamera;
   uniforms: SharedSceneUniformsHandle;
   getMounted(): MountedSceneRecord[];
   setMounted(items: MountedSceneRecord[]): void;
@@ -314,6 +340,8 @@ export interface EngineAddonHost {
   getFrustumHalf(): number;
   setFrustumHalf(value: number): void;
   updateCameraFrustum(): void;
+  getSurfaceDescriptors(specId?: string): SurfaceDescriptor[];
+  setCameraPreset(preset: CameraPresetId, immediate?: boolean): void;
   setSkyTransform(offset: THREE.Vector3, sunScale: number, cloudScale: number): void;
   getSkyScale(): { sunScale: number; cloudScale: number; weatherScale: THREE.Vector3 };
   setWeatherScale(x: number, y: number, z: number): void;
@@ -324,7 +352,7 @@ export interface EngineAddonHost {
   syncPickTargets(): void;
   registerControlsBridge(bridge: CameraControlsBridge | null): void;
   registerPickSync(syncFn: (() => void) | null): void;
-  registerAddonHooks(hooks: { onClear?: () => void; onTriggerAttachment?: (id: string) => boolean } | null): void;
+  registerAddonHooks(hooks: AddonLifecycleHooks | null): () => void;
   emit<K extends keyof EngineEventMap>(event: K, payload: EngineEventMap[K]): void;
   disposeObjectTree: typeof disposeObjectTree;
   releaseRecordTextures: (item: MountedSceneRecord) => void;
@@ -356,7 +384,11 @@ export interface TinyVerseEngine {
     spec: TinySceneSpec,
     options?: { position?: [number, number]; clearExisting?: boolean; animateEntrance?: boolean },
   ): Promise<void>;
-  updateSpec(nextSpec: TinySceneSpec): Promise<ReconcileDirtyLevel>;
+  updateSpec(nextSpec: TinySceneSpec, specId?: string): Promise<ReconcileDirtyLevel>;
+  setCameraPreset(preset: CameraPresetId, immediate?: boolean): void;
+  getProjection(): CameraProjection;
+  runBeforeSnapshotHooks(): void;
+  runAfterSnapshotHooks(): void;
   setMood(mood: MoodId, immediate?: boolean): void;
   getMood(): MoodId;
   setWeather(weather: WeatherId, immediate?: boolean): void;
@@ -579,7 +611,10 @@ export function createTinyVerseEngine(
   worldGroup.name = 'tinyverse_world';
   scene.add(worldGroup);
 
-  const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 100);
+  const cameraRig = createCameraRig({
+    projection: 'orthographic',
+    fovDeg: DEFAULT_PERSPECTIVE_FOV_DEG,
+  });
   const cameraTarget = DEFAULT_TARGET.clone();
   const uniforms = createSharedSceneUniforms();
   const loadGate = new LoadGeneration();
@@ -630,33 +665,131 @@ export function createTinyVerseEngine(
 
   let controlsBridge: CameraControlsBridge | null = null;
   let pickSyncFn: (() => void) | null = null;
-  let addonHooks: { onClear?: () => void; onTriggerAttachment?: (id: string) => boolean } | null = null;
+  const addonHooksList: AddonLifecycleHooks[] = [];
+  let snapshotHooksActive = false;
+  let presetAnim: {
+    elapsed: number;
+    duration: number;
+    fromAz: number;
+    toAz: number;
+    fromEl: number;
+    toEl: number;
+    fromZoom: number;
+    toZoom: number;
+    fromDist: number;
+    toDist: number;
+    fromTarget: THREE.Vector3;
+    toTarget: THREE.Vector3;
+  } | null = null;
   const addons: Array<{ addon: AddonPlugin<EngineAddonHost, unknown>; state: unknown }> = [];
+
+  const runAfterSnapshotHooks = (): void => {
+    snapshotHooksActive = false;
+    for (const hook of [...addonHooksList].reverse()) {
+      hook.onAfterSnapshot?.();
+    }
+  };
+
+  const runBeforeSnapshotHooks = (): void => {
+    snapshotHooksActive = true;
+    try {
+      for (const hook of [...addonHooksList]) {
+        hook.onBeforeSnapshot?.();
+      }
+    } catch (err) {
+      runAfterSnapshotHooks();
+      throw err;
+    }
+  };
 
   const getActiveTarget = (): THREE.Vector3 => {
     return controlsBridge ? controlsBridge.getTarget() : cameraTarget;
   };
 
-  const setCameraAngles = (azimuthRad: number, elevationRad: number): void => {
+  const setCameraAngles = (
+    azimuthRad: number,
+    elevationRad: number,
+    distanceOverride?: number,
+  ): void => {
+    const activeCam = cameraRig.getActiveCamera();
     const target = getActiveTarget();
-    const horiz = Math.cos(elevationRad) * CAMERA_RADIUS;
-    camera.position.set(
+    const radius = distanceOverride ?? cameraRig.getCameraDistance();
+    const horiz = Math.cos(elevationRad) * radius;
+    activeCam.position.set(
       target.x + Math.sin(azimuthRad) * horiz,
-      target.y + Math.sin(elevationRad) * CAMERA_RADIUS,
+      target.y + Math.sin(elevationRad) * radius,
       target.z + Math.cos(azimuthRad) * horiz,
     );
-    camera.lookAt(target);
+    activeCam.lookAt(target);
+    if (distanceOverride !== undefined) {
+      cameraRig.setCameraDistance(distanceOverride, target);
+    }
   };
 
   setCameraAngles(THREE.MathUtils.degToRad(45), THREE.MathUtils.degToRad(26));
 
   const updateCameraFrustum = (): void => {
-    const f = computeOrthoFrustum(frustumHalf, viewportWidth, viewportHeight);
-    camera.left = f.left;
-    camera.right = f.right;
-    camera.top = f.top;
-    camera.bottom = f.bottom;
-    camera.updateProjectionMatrix();
+    cameraRig.updateViewport(viewportWidth, viewportHeight, frustumHalf);
+  };
+
+  const computeMountedBounds = (): THREE.Box3 | undefined => {
+    if (mounted.length === 0) return undefined;
+    const union = new THREE.Box3();
+    for (const item of mounted) {
+      if (!item.restingWorldBox.isEmpty()) {
+        union.union(item.restingWorldBox);
+      }
+    }
+    return union.isEmpty() ? undefined : union;
+  };
+
+  const setCameraPreset = (preset: CameraPresetId, immediate = true): void => {
+    const pose = cameraRig.computePresetPose(preset, computeMountedBounds());
+    const activeCam = cameraRig.getActiveCamera();
+    const toTarget = new THREE.Vector3(pose.target[0], pose.target[1], pose.target[2]);
+    const isPersp = cameraRig.getProjection() === 'perspective';
+
+    if (immediate) {
+      presetAnim = null;
+      controlsBridge?.setAutoRotate(false);
+      controlsBridge?.setTarget(toTarget.x, toTarget.y, toTarget.z);
+      if (!controlsBridge) cameraTarget.copy(toTarget);
+      activeCam.zoom = pose.zoom;
+      if (isPersp) {
+        cameraRig.setCameraDistance(pose.distance, toTarget);
+      }
+      setCameraAngles(pose.azimuthRad, pose.elevationRad, isPersp ? pose.distance : undefined);
+      activeCam.updateProjectionMatrix();
+      controlsBridge?.syncAfterTeleport();
+      return;
+    }
+
+    const fromTarget = getActiveTarget().clone();
+    const fromAngles = getCameraAnglesFromVectors(activeCam.position, fromTarget);
+    const fromDist = cameraRig.getCameraDistance();
+    presetAnim = {
+      elapsed: 0,
+      duration: PRESET_TRANSITION_SEC,
+      fromAz: fromAngles.azimuthRad,
+      toAz: pose.azimuthRad,
+      fromEl: fromAngles.elevationRad,
+      toEl: pose.elevationRad,
+      fromZoom: activeCam.zoom,
+      toZoom: pose.zoom,
+      fromDist,
+      toDist: isPersp ? pose.distance : fromDist,
+      fromTarget,
+      toTarget,
+    };
+    controlsBridge?.setAutoRotate(false);
+  };
+
+  const getSurfaceDescriptors = (specId?: string): SurfaceDescriptor[] => {
+    const target = specId
+      ? mounted.find((m) => m.spec.id === specId || m.id === specId)
+      : mounted[0];
+    if (!target) return [];
+    return target.surfaceDescriptors.map((desc) => ({ ...desc }));
   };
 
   const applyBackdropVisibility = (visible: boolean): void => {
@@ -719,14 +852,29 @@ export function createTinyVerseEngine(
       }
       return;
     }
+    const hadPreviousStyle = activeStyle !== null;
     disposeActiveStyle();
     activeStyle = nextPlugin;
+    if (nextPlugin.configureRenderer && renderer) {
+      nextPlugin.configureRenderer(renderer);
+    }
+    if (nextPlugin.preferredProjection !== undefined || hadPreviousStyle) {
+      const nextProj = nextPlugin.preferredProjection ?? 'orthographic';
+      const nextCam = cameraRig.setProjection(nextProj, {
+        fovDeg: nextPlugin.cameraFovDeg,
+        target: getActiveTarget(),
+        frustumHalf,
+        width: viewportWidth,
+        height: viewportHeight,
+      });
+      controlsBridge?.setCamera?.(nextCam);
+    }
     activeStyleState =
       nextPlugin.setup?.(
         {
           scene,
           uniforms,
-          camera,
+          camera: cameraRig.getActiveCamera(),
           enableBackdrop: true,
           enableCelestial: true,
           enableClouds: true,
@@ -758,7 +906,10 @@ export function createTinyVerseEngine(
   };
 
   const clearMounted = (): void => {
-    addonHooks?.onClear?.();
+    presetAnim = null;
+    for (const hook of [...addonHooksList]) {
+      hook.onClear?.();
+    }
     for (const item of mounted) {
       worldGroup.remove(item.root);
       disposeObjectTree(item.root);
@@ -841,11 +992,13 @@ export function createTinyVerseEngine(
           onWarning: (msg) => emit('warning', msg),
         });
         node.position.copy(position);
+        node.userData.attachmentId = attachment.id;
         return { spec: attachment, node, rig: null, textureUris };
       }
       const placeholder = new THREE.Group();
       placeholder.name = `attachment_${attachment.id}`;
       placeholder.position.copy(position);
+      placeholder.userData.attachmentId = attachment.id;
       const mesh = new THREE.Mesh(
         new THREE.BoxGeometry(0.06, 0.06, 0.06),
         createManagedMaterial({ kind: 'toon', color: spec.palette.accent, uniforms }),
@@ -888,6 +1041,7 @@ export function createTinyVerseEngine(
         accentHex: spec.palette.accent,
       });
       rig.root.userData.attachmentKey = attachment.id;
+      rig.root.userData.attachmentId = attachment.id;
       return { spec: attachment, node: rig.root, rig, textureUris };
     }
 
@@ -900,6 +1054,7 @@ export function createTinyVerseEngine(
       sideColor: spec.palette.ink,
     });
     group.userData.attachmentKey = attachment.id;
+    group.userData.attachmentId = attachment.id;
     return { spec: attachment, node: group, rig: null, textureUris };
   };
 
@@ -1089,7 +1244,7 @@ export function createTinyVerseEngine(
     const baseZ = position[1] * PLINTH_SIZE;
     root.position.set(baseX, 0, baseZ);
     const restingWorldBox = localBox.clone().translate(new THREE.Vector3(baseX, 0, baseZ));
-    orientBillboardsToward(rigs, root.position, camera.position);
+    orientBillboardsToward(rigs, root.position, cameraRig.getActiveCamera().position);
 
     const popDelay = opts.popDelay ?? 0;
     const popDuration = opts.popDuration ?? 0;
@@ -1123,6 +1278,7 @@ export function createTinyVerseEngine(
       popDuration,
       hoverAmount: 0,
       customSlots,
+      surfaceDescriptors: (metrics.surfaceDescriptors ?? []).map((desc) => ({ ...desc })),
     };
     mounted.push(record);
     if (!opts.deferPickSync) {
@@ -1288,14 +1444,66 @@ export function createTinyVerseEngine(
       applyPaletteToLiveMaterials(item, nextSpec.palette);
     }
 
+    let anyContainerChanged = false;
+    if (
+      prevSpec.container.shape === 'parametric_tiers' &&
+      nextSpec.container.shape === 'parametric_tiers' &&
+      !deepEqual(prevSpec.container, nextSpec.container)
+    ) {
+      anyContainerChanged = true;
+      for (let i = 0; i < nextSpec.container.tiers.length; i++) {
+        const prevTier = prevSpec.container.tiers[i];
+        const nextTier = nextSpec.container.tiers[i];
+        if (prevTier.color === nextTier.color) continue;
+        const tierMesh = item.containerGroup.getObjectByName(`container_tier_${i}`);
+        if (!(tierMesh instanceof THREE.Mesh)) continue;
+        const mat = tierMesh.material as THREE.Material;
+        const toonSpec = mat.userData?.toonSpec as
+          | {
+              color: string;
+              preserveMapBrightness: number;
+              receiveSnow: boolean;
+              hasMap: boolean;
+              transparent: boolean;
+              opacity: number;
+              alphaTest: number;
+              side: THREE.Side;
+              depthWrite: boolean;
+            }
+          | undefined;
+        if (toonSpec && !toonSpec.hasMap) {
+          const nextMat = createManagedMaterial({
+            kind: 'toon',
+            color: nextTier.color ?? nextSpec.palette.primary,
+            uniforms,
+            preserveMapBrightness: toonSpec.preserveMapBrightness,
+            receiveSnow: toonSpec.receiveSnow,
+            transparent: toonSpec.transparent,
+            opacity: toonSpec.opacity,
+            alphaTest: toonSpec.alphaTest,
+            side: toonSpec.side,
+            depthWrite: toonSpec.depthWrite,
+            paletteRole: nextTier.color ? undefined : 'primary',
+          });
+          tierMesh.material = nextMat;
+          mat.dispose();
+        }
+      }
+    }
+
     let anyTextChanged = false;
     const surfaceIds = new Set([
       ...Object.keys(prevSpec.surfaces ?? {}),
       ...Object.keys(nextSpec.surfaces ?? {}),
     ]);
     for (const surfaceId of surfaceIds) {
-      const prevText = prevSpec.surfaces?.[surfaceId]?.textCanvas;
-      const nextText = nextSpec.surfaces?.[surfaceId]?.textCanvas;
+      const prevSurf = prevSpec.surfaces?.[surfaceId];
+      const nextSurf = nextSpec.surfaces?.[surfaceId];
+      if (!deepEqual(prevSurf?.inscription, nextSurf?.inscription)) {
+        anyTextChanged = true;
+      }
+      const prevText = prevSurf?.textCanvas;
+      const nextText = nextSurf?.textCanvas;
       if (!nextText) continue;
       if (!paletteChanged && deepEqual(prevText, nextText)) continue;
       anyTextChanged = true;
@@ -1307,7 +1515,7 @@ export function createTinyVerseEngine(
       }
     }
 
-    if (envChanged || paletteChanged || anyTextChanged) {
+    if (envChanged || paletteChanged || anyTextChanged || anyContainerChanged) {
       uniformUpdates += 1;
     }
   };
@@ -1395,6 +1603,9 @@ export function createTinyVerseEngine(
     renderer = candidate;
 
     renderer.setClearColor(0x000000, 0);
+    if (activeStyle?.configureRenderer) {
+      activeStyle.configureRenderer(renderer);
+    }
     initialized = true;
 
     const device = (
@@ -1428,7 +1639,7 @@ export function createTinyVerseEngine(
     if (clearExisting) {
       clearMounted();
       frustumHalf = BASE_FRUSTUM_HALF;
-      camera.zoom = 1;
+      cameraRig.getActiveCamera().zoom = 1;
       controlsBridge?.setAutoRotate(false);
       controlsBridge?.setTarget(DEFAULT_TARGET.x, DEFAULT_TARGET.y, DEFAULT_TARGET.z);
       if (!controlsBridge) cameraTarget.copy(DEFAULT_TARGET);
@@ -1446,11 +1657,22 @@ export function createTinyVerseEngine(
     }
   };
 
-  const updateSpec = async (rawNextSpec: TinySceneSpec): Promise<ReconcileDirtyLevel> => {
+  const updateSpec = async (
+    rawNextSpec: TinySceneSpec,
+    specId?: string,
+  ): Promise<ReconcileDirtyLevel> => {
     const { spec: nextSpec, warnings } = validateSpec(rawNextSpec);
     for (const w of warnings) emit('warning', w);
 
-    const active = mounted[0] ?? null;
+    const active =
+      specId !== undefined
+        ? mounted.find((m) => m.spec.id === specId || m.id === specId) ?? null
+        : mounted[0] ?? null;
+
+    if (specId !== undefined && !active) {
+      return 'none';
+    }
+
     const prevSpec = active?.spec ?? null;
     const dirty = classifySpecDiff(prevSpec, nextSpec);
 
@@ -1463,7 +1685,7 @@ export function createTinyVerseEngine(
       notifyAddonsSpecChange(nextSpec, 'L1_UNIFORM');
       emit('specChange', { spec: nextSpec, dirty: 'L1_UNIFORM' });
       if (initialized && !loadGate.isDisposed()) {
-        renderer?.render(scene, camera);
+        renderer?.render(scene, cameraRig.getActiveCamera());
       }
       return 'L1_UNIFORM';
     }
@@ -1530,14 +1752,54 @@ export function createTinyVerseEngine(
 
       applyL1Updates(active, prevSpec, nextSpec);
       attachmentReconciles += 1;
-      orientBillboardsToward(active.rigs, active.root.position, camera.position);
+      orientBillboardsToward(active.rigs, active.root.position, cameraRig.getActiveCamera().position);
       pickSyncFn?.();
       notifyAddonsSpecChange(nextSpec, 'L2_ATTACHMENTS');
       emit('specChange', { spec: nextSpec, dirty: 'L2_ATTACHMENTS' });
       if (initialized && !loadGate.isDisposed()) {
-        renderer?.render(scene, camera);
+        renderer?.render(scene, cameraRig.getActiveCamera());
       }
       return 'L2_ATTACHMENTS';
+    }
+
+    if (active && (specId !== undefined || mounted.length > 1)) {
+      const token = loadGate.next();
+      const pos: [number, number] = [
+        active.root.position.x / PLINTH_SIZE,
+        active.root.position.z / PLINTH_SIZE,
+      ];
+      const prevIndex = mounted.indexOf(active);
+      const replacement = await mountSpec(nextSpec, pos, token, {
+        popDelay: 0,
+        popDuration: 0,
+        deferPickSync: true,
+      });
+      if (!replacement || !loadGate.isCurrent(token)) {
+        return 'none';
+      }
+      const newIdx = mounted.indexOf(replacement);
+      if (newIdx >= 0) mounted.splice(newIdx, 1);
+      if (prevIndex >= 0) {
+        mounted.splice(prevIndex, 1, replacement);
+      } else {
+        mounted.push(replacement);
+      }
+      worldGroup.remove(active.root);
+      disposeObjectTree(active.root);
+      releaseItemTextures(active);
+      for (const att of active.attachmentsById.values()) {
+        for (const uri of att.textureUris) {
+          assetResolver.releaseTexture(uri);
+        }
+      }
+      active.attachmentsById.clear();
+      pickSyncFn?.();
+      notifyAddonsSpecChange(replacement.spec, 'L3_STRUCTURAL');
+      emit('specChange', { spec: replacement.spec, dirty: 'L3_STRUCTURAL' });
+      if (initialized && !loadGate.isDisposed()) {
+        renderer?.render(scene, cameraRig.getActiveCamera());
+      }
+      return 'L3_STRUCTURAL';
     }
 
     await loadSpec(nextSpec, { animateEntrance: false });
@@ -1628,7 +1890,7 @@ export function createTinyVerseEngine(
     if (updated) {
       uniformUpdates += 1;
       if (initialized && !loadGate.isDisposed()) {
-        renderer?.render(scene, camera);
+        renderer?.render(scene, cameraRig.getActiveCamera());
       }
     }
     return updated;
@@ -1660,7 +1922,34 @@ export function createTinyVerseEngine(
 
     activeStyle?.update?.(activeStyleState, dt, elapsedSeconds);
 
-    const zoom = Math.max(0.5, camera.zoom);
+    const activeCam = cameraRig.getActiveCamera();
+    if (presetAnim) {
+      presetAnim.elapsed += dt;
+      const rawT = Math.min(1, presetAnim.elapsed / Math.max(0.01, presetAnim.duration));
+      const eased = easeInOutCubic(rawT);
+      const nextTarget = new THREE.Vector3().lerpVectors(
+        presetAnim.fromTarget,
+        presetAnim.toTarget,
+        eased,
+      );
+      controlsBridge?.setTarget(nextTarget.x, nextTarget.y, nextTarget.z);
+      if (!controlsBridge) cameraTarget.copy(nextTarget);
+      const nextAz =
+        presetAnim.fromAz + shortestAngleDelta(presetAnim.fromAz, presetAnim.toAz) * eased;
+      const nextEl = presetAnim.fromEl + (presetAnim.toEl - presetAnim.fromEl) * eased;
+      const nextZoom = presetAnim.fromZoom + (presetAnim.toZoom - presetAnim.fromZoom) * eased;
+      const isPersp = cameraRig.getProjection() === 'perspective';
+      const nextDist = presetAnim.fromDist + (presetAnim.toDist - presetAnim.fromDist) * eased;
+      activeCam.zoom = nextZoom;
+      setCameraAngles(nextAz, nextEl, isPersp ? nextDist : undefined);
+      activeCam.updateProjectionMatrix();
+      controlsBridge?.syncAfterTeleport();
+      if (rawT >= 1) {
+        presetAnim = null;
+      }
+    }
+
+    const zoom = Math.max(0.5, activeCam.zoom);
     uniforms.setOutlineWidth(BASE_OUTLINE_WIDTH / Math.pow(zoom, 0.7));
 
     for (const item of mounted) {
@@ -1691,7 +1980,7 @@ export function createTinyVerseEngine(
       lastRafMs = nowMs;
       step(dt);
       if (initialized) {
-        renderer?.render(scene, camera);
+        renderer?.render(scene, cameraRig.getActiveCamera());
       }
       if (running && !renderPaused && !loadGate.isDisposed()) {
         rafId = requestAnimationFrame(tick);
@@ -1768,7 +2057,9 @@ export function createTinyVerseEngine(
     canvas,
     scene,
     worldGroup,
-    camera,
+    get camera() {
+      return cameraRig.getActiveCamera();
+    },
     uniforms,
     getMounted: () => mounted,
     setMounted: (items) => {
@@ -1784,6 +2075,8 @@ export function createTinyVerseEngine(
       frustumHalf = value;
     },
     updateCameraFrustum,
+    getSurfaceDescriptors,
+    setCameraPreset,
     setSkyTransform: (offset, sunScale, cloudScale) => {
       if (isToonStyleState(activeStyleState)) {
         if (activeStyleState.sun) {
@@ -1825,7 +2118,15 @@ export function createTinyVerseEngine(
       pickSyncFn = syncFn;
     },
     registerAddonHooks: (hooks) => {
-      addonHooks = hooks;
+      if (!hooks) return () => {};
+      addonHooksList.push(hooks);
+      let unsubscribed = false;
+      return () => {
+        if (unsubscribed) return;
+        unsubscribed = true;
+        const idx = addonHooksList.indexOf(hooks);
+        if (idx >= 0) addonHooksList.splice(idx, 1);
+      };
     },
     emit,
     disposeObjectTree,
@@ -1871,8 +2172,12 @@ export function createTinyVerseEngine(
   };
 
   const captureViewState = (): EngineViewState => {
+    if (!snapshotHooksActive) {
+      runBeforeSnapshotHooks();
+    }
+    const activeCam = cameraRig.getActiveCamera();
     const target = getActiveTarget();
-    const { azimuthRad, elevationRad } = getCameraAnglesFromVectors(camera.position, target);
+    const { azimuthRad, elevationRad } = getCameraAnglesFromVectors(activeCam.position, target);
     return {
       width: viewportWidth,
       height: viewportHeight,
@@ -1883,35 +2188,53 @@ export function createTinyVerseEngine(
       backdropVisible,
       cameraAzimuthRad: azimuthRad,
       cameraElevationRad: elevationRad,
-      cameraZoom: camera.zoom,
+      cameraZoom: activeCam.zoom,
       frustumHalf,
       cameraTarget: [target.x, target.y, target.z],
       autoRotate: controlsBridge?.getAutoRotate() ?? false,
       renderPaused,
+      projection: cameraRig.getProjection(),
+      cameraDistance: cameraRig.getCameraDistance(),
+      cameraFovDeg: cameraRig.getFovDeg(),
     };
   };
 
   const restoreViewState = (state: EngineViewState): void => {
-    frustumHalf = state.frustumHalf;
-    setViewportSize(state.width, state.height, state.pixelRatio);
-    controlsBridge?.setTarget(
-      state.cameraTarget[0],
-      state.cameraTarget[1],
-      state.cameraTarget[2],
-    );
-    if (!controlsBridge) {
-      cameraTarget.set(state.cameraTarget[0], state.cameraTarget[1], state.cameraTarget[2]);
+    try {
+      presetAnim = null;
+      frustumHalf = state.frustumHalf;
+      const targetVec = new THREE.Vector3(
+        state.cameraTarget[0],
+        state.cameraTarget[1],
+        state.cameraTarget[2],
+      );
+      controlsBridge?.setTarget(targetVec.x, targetVec.y, targetVec.z);
+      if (!controlsBridge) {
+        cameraTarget.copy(targetVec);
+      }
+      const nextProjection = state.projection ?? cameraRig.getProjection();
+      const activeCam = cameraRig.setProjection(nextProjection, {
+        fovDeg: state.cameraFovDeg,
+        target: targetVec,
+        frustumHalf: state.frustumHalf,
+        width: state.width,
+        height: state.height,
+      });
+      controlsBridge?.setCamera?.(activeCam);
+      setViewportSize(state.width, state.height, state.pixelRatio);
+      activeCam.zoom = state.cameraZoom;
+      setCameraAngles(state.cameraAzimuthRad, state.cameraElevationRad, state.cameraDistance);
+      activeCam.updateProjectionMatrix();
+      controlsBridge?.setAutoRotate(state.autoRotate);
+      controlsBridge?.syncAfterTeleport();
+      applyBackdropVisibility(state.backdropVisible);
+      setMood(state.mood, true);
+      setWeather(state.weather, true);
+      setWindSpeed(state.windSpeedKmh, true);
+      setRenderPaused(state.renderPaused);
+    } finally {
+      runAfterSnapshotHooks();
     }
-    camera.zoom = state.cameraZoom;
-    setCameraAngles(state.cameraAzimuthRad, state.cameraElevationRad);
-    camera.updateProjectionMatrix();
-    controlsBridge?.setAutoRotate(state.autoRotate);
-    controlsBridge?.syncAfterTeleport();
-    applyBackdropVisibility(state.backdropVisible);
-    setMood(state.mood, true);
-    setWeather(state.weather, true);
-    setWindSpeed(state.windSpeedKmh, true);
-    setRenderPaused(state.renderPaused);
   };
 
   const setCameraPose = (pose: {
@@ -1919,21 +2242,31 @@ export function createTinyVerseEngine(
     elevationRad?: number;
     zoom?: number;
   }): void => {
+    presetAnim = null;
+    const activeCam = cameraRig.getActiveCamera();
     const target = getActiveTarget();
-    const current = getCameraAnglesFromVectors(camera.position, target);
+    const current = getCameraAnglesFromVectors(activeCam.position, target);
     const az = pose.azimuthRad ?? current.azimuthRad;
     const el = pose.elevationRad ?? current.elevationRad;
     if (pose.zoom !== undefined) {
-      camera.zoom = pose.zoom;
-      camera.updateProjectionMatrix();
+      activeCam.zoom = pose.zoom;
+      activeCam.updateProjectionMatrix();
     }
     setCameraAngles(az, el);
     controlsBridge?.syncAfterTeleport();
   };
 
   const renderOnce = (): void => {
-    if (initialized && !loadGate.isDisposed()) {
-      renderer?.render(scene, camera);
+    if (!initialized || loadGate.isDisposed()) return;
+    if (snapshotHooksActive) {
+      renderer?.render(scene, cameraRig.getActiveCamera());
+      return;
+    }
+    runBeforeSnapshotHooks();
+    try {
+      renderer?.render(scene, cameraRig.getActiveCamera());
+    } finally {
+      runAfterSnapshotHooks();
     }
   };
 
@@ -1963,6 +2296,10 @@ export function createTinyVerseEngine(
     init,
     loadSpec,
     updateSpec,
+    setCameraPreset,
+    getProjection: () => cameraRig.getProjection(),
+    runBeforeSnapshotHooks,
+    runAfterSnapshotHooks,
     setMood,
     getMood: () => currentMood,
     setWeather,

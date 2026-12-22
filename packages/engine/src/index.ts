@@ -77,10 +77,22 @@ export {
 } from './registries';
 
 export {
+  DEFAULT_CAMERA_DISTANCE,
+  DEFAULT_PERSPECTIVE_FOV_DEG,
+  createCameraRig,
+  type CameraPresetPose,
+  type CameraProjection,
+  type CameraRig,
+  type CameraRigOptions,
+  type SetProjectionOptions,
+} from './cameraRig';
+
+export {
   createSignboardCanvasSurface,
   createTinyVerseEngine,
   disposeObjectTree,
   orientBillboardsToward,
+  type AddonLifecycleHooks,
   type CameraControlsBridge,
   type EngineAddonHost,
   type EngineEventMap,

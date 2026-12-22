@@ -96,6 +96,7 @@ export interface StreetAddonState {
   flyState: CameraFlyState | null;
   hoveredGridSpecId: string | null;
   mode: 'single' | 'street';
+  unregisterHooks: (() => void) | null;
 }
 
 export interface StreetAddon extends AddonPlugin<EngineAddonHost, StreetAddonState> {
@@ -566,6 +567,7 @@ export function createStreetAddon(): StreetAddon {
         flyState: null,
         hoveredGridSpecId: null,
         mode: 'single',
+        unregisterHooks: null,
       };
       activeState = state;
 
@@ -578,10 +580,11 @@ export function createStreetAddon(): StreetAddon {
           setTarget: (x, y, z) => {
             interactions.controls.target.set(x, y, z);
           },
+          setCamera: (camera) => interactions.setCamera(camera),
         });
       }
       host.registerPickSync(() => syncPickTargets(state));
-      host.registerAddonHooks({
+      state.unregisterHooks = host.registerAddonHooks({
         onClear: () => clearStreetState(state),
       });
 
@@ -680,7 +683,8 @@ export function createStreetAddon(): StreetAddon {
       state.interactions?.dispose();
       state.host.registerControlsBridge(null);
       state.host.registerPickSync(null);
-      state.host.registerAddonHooks(null);
+      state.unregisterHooks?.();
+      state.unregisterHooks = null;
       if (activeState === state) activeState = null;
     },
 

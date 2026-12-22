@@ -301,11 +301,11 @@ export class InteractionController {
   private readonly gyro = new GyroParallax();
   private gyroEnabled = false;
   private readonly domElement: HTMLCanvasElement;
-  private readonly camera: THREE.OrthographicCamera;
+  private camera: THREE.OrthographicCamera | THREE.PerspectiveCamera;
   private readonly handlers: InteractionHandlers;
 
   constructor(
-    camera: THREE.OrthographicCamera,
+    camera: THREE.OrthographicCamera | THREE.PerspectiveCamera,
     domElement: HTMLCanvasElement,
     handlers: InteractionHandlers,
   ) {
@@ -375,6 +375,12 @@ export class InteractionController {
     this.controls.enableDamping = false;
     this.controls.update();
     this.controls.enableDamping = prevDamping;
+  }
+
+  setCamera(camera: THREE.OrthographicCamera | THREE.PerspectiveCamera): void {
+    this.camera = camera;
+    this.controls.object = camera;
+    this.syncAfterCameraTeleport();
   }
 
   setAutoRotate(enabled: boolean, speed = 0.5): void {

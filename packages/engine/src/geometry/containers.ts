@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import type { RoundedBoxContainerSpec, TinySceneSpec } from '@tinyverse/schema';
+import type { RoundedBoxContainerSpec, SurfaceDescriptor, TinySceneSpec } from '@tinyverse/schema';
 import {
   createManagedMaterial,
   type SharedSceneUniformsHandle,
@@ -26,6 +26,7 @@ export interface ContainerMetrics {
   height: number;
   width?: number;
   depth?: number;
+  surfaceDescriptors?: SurfaceDescriptor[];
 }
 
 /**
@@ -441,16 +442,27 @@ export function buildContainer(
         height,
         width,
         depth,
+        surfaceDescriptors: [
+          {
+            surfaceId: 'top',
+            shape: 'square',
+            centerY: height,
+            radiusX: width * 0.5,
+            radiusZ: depth * 0.5,
+          },
+        ],
       },
     };
   }
 
   if (spec.container.shape === 'parametric_tiers') {
+    const tiers = spec.container.tiers;
+    const surfaceDescriptors: SurfaceDescriptor[] = [];
     let cursorY = 0;
     let maxR = 0;
     let topR = 0;
-    for (let i = 0; i < spec.container.tiers.length; i++) {
-      const tier = spec.container.tiers[i];
+    for (let i = 0; i < tiers.length; i++) {
+      const tier = tiers[i];
       maxR = Math.max(maxR, tier.radius);
       topR = tier.radius;
       const tierGeo = new THREE.CylinderGeometry(tier.radius, tier.radius, tier.height, 36);
@@ -466,6 +478,22 @@ export function buildContainer(
       attachOutline(tierMesh, ctx.outlineMat);
       group.add(tierMesh);
       cursorY += tier.height;
+
+      const tierIndexFromTop = tiers.length - 1 - i;
+      const upper = tierIndexFromTop > 0 ? tiers[i + 1] : undefined;
+      surfaceDescriptors.push({
+        surfaceId: `tier_${tierIndexFromTop}`,
+        shape: tier.shape ?? 'round',
+        centerY: cursorY,
+        radiusX: tier.radius,
+        radiusZ: tier.radius,
+        ...(upper
+          ? {
+              innerExcludeRadius: upper.radius,
+              innerExcludeShape: upper.shape ?? 'round',
+            }
+          : {}),
+      });
     }
     return {
       group,
@@ -476,6 +504,7 @@ export function buildContainer(
         height: cursorY,
         width: maxR * 2,
         depth: maxR * 2,
+        surfaceDescriptors,
       },
     };
   }
@@ -491,6 +520,15 @@ export function buildContainer(
         height,
         width: 0.4,
         depth: 0.4,
+        surfaceDescriptors: [
+          {
+            surfaceId: 'top',
+            shape: 'round',
+            centerY: height,
+            radiusX: 0.2,
+            radiusZ: 0.2,
+          },
+        ],
       },
     };
   }
@@ -566,6 +604,15 @@ export function buildContainer(
       height,
       width: topRadius * 2,
       depth: topRadius * 2,
+      surfaceDescriptors: [
+        {
+          surfaceId: 'top',
+          shape: 'round',
+          centerY: height,
+          radiusX: topRadius,
+          radiusZ: topRadius,
+        },
+      ],
     },
   };
 }

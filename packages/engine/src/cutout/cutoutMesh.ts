@@ -44,6 +44,45 @@ export interface ExtrudedCutoutOptions {
 
 const NOOP_RAYCAST = () => {};
 
+function getAtlasDimensions(
+  texture: THREE.Texture | null,
+): { width: number; height: number } | null {
+  const img = texture?.image as
+    | { width?: number; height?: number; naturalWidth?: number; naturalHeight?: number }
+    | null
+    | undefined;
+  if (!img) return null;
+  const width =
+    typeof img.naturalWidth === 'number' && img.naturalWidth > 0
+      ? img.naturalWidth
+      : typeof img.width === 'number' && img.width > 0
+        ? img.width
+        : 0;
+  const height =
+    typeof img.naturalHeight === 'number' && img.naturalHeight > 0
+      ? img.naturalHeight
+      : typeof img.height === 'number' && img.height > 0
+        ? img.height
+        : 0;
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    return null;
+  }
+  return { width, height };
+}
+
+function computeCellAspect(texture: THREE.Texture | null, grid: [number, number]): number {
+  const dims = getAtlasDimensions(texture);
+  if (!dims) return 1;
+  const [cols, rows] = grid;
+  if (!Number.isFinite(cols) || !Number.isFinite(rows) || cols <= 0 || rows <= 0) {
+    return 1;
+  }
+  const cellW = dims.width / cols;
+  const cellH = dims.height / rows;
+  if (cellW <= 0 || cellH <= 0) return 1;
+  return cellW / cellH;
+}
+
 function applyCellUvs(geometry: THREE.BufferGeometry, rect: UvRect): void {
   const uv = geometry.getAttribute('uv');
   if (!uv) return;
@@ -205,7 +244,7 @@ export function createBillboardCutoutRig(options: BillboardCutoutOptions): Billb
     const visMinY = bounds ? bounds.minY : 0.14;
     const visSpanY = bounds ? Math.max(0.25, bounds.maxY - bounds.minY) : 0.62;
     const planeH = targetVisibleHeight / visSpanY;
-    const cellAspect = 1 / grid[0] / (1 / grid[1]);
+    const cellAspect = computeCellAspect(texture, grid);
     const planeW = planeH * cellAspect;
 
     const geo = new THREE.PlaneGeometry(planeW, planeH);
@@ -282,7 +321,7 @@ export function createExtrudedCutoutMesh(options: ExtrudedCutoutOptions): THREE.
     ? extractOpaqueBounds(cellRgba.data, cellRgba.width, cellRgba.height, 120)
     : null;
   const visSpanY = bounds ? Math.max(0.25, bounds.maxY - bounds.minY) : 0.62;
-  const cellAspect = 1 / grid[0] / (1 / grid[1]);
+  const cellAspect = computeCellAspect(texture, grid);
   const h = (targetVisibleHeight * scale) / visSpanY;
   const w = h * cellAspect;
   const depth = extrudeDepth * Math.max(0.75, Math.min(1.25, scale));

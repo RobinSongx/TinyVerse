@@ -1,5 +1,6 @@
 import type {
   AttachmentSpec,
+  ContainerSpec,
   DirtyLevel,
   SurfaceSpec,
   TinySceneSpec,
@@ -62,18 +63,46 @@ export function deepEqual(a: unknown, b: unknown): boolean {
   return true;
 }
 
-function stripTextCanvas(surface: SurfaceSpec | undefined): Omit<SurfaceSpec, 'textCanvas'> {
+function stripL1SurfaceFields(
+  surface: SurfaceSpec | undefined,
+): Omit<SurfaceSpec, 'textCanvas' | 'inscription'> {
   if (!surface) return {};
-  const { textCanvas: _ignored, ...rest } = surface;
+  const { textCanvas: _ignoredText, inscription: _ignoredInscription, ...rest } = surface;
   return rest;
+}
+
+function classifyContainerDiff(
+  prev: ContainerSpec,
+  next: ContainerSpec,
+): 'none' | 'L1_UNIFORM' | 'L3_STRUCTURAL' {
+  if (deepEqual(prev, next)) return 'none';
+  if (prev.shape !== 'parametric_tiers' || next.shape !== 'parametric_tiers') {
+    return 'L3_STRUCTURAL';
+  }
+  if (prev.boardColor !== next.boardColor || prev.tiers.length !== next.tiers.length) {
+    return 'L3_STRUCTURAL';
+  }
+  for (let i = 0; i < prev.tiers.length; i++) {
+    const a = prev.tiers[i];
+    const b = next.tiers[i];
+    if (
+      a.radius !== b.radius ||
+      a.height !== b.height ||
+      (a.shape ?? 'round') !== (b.shape ?? 'round')
+    ) {
+      return 'L3_STRUCTURAL';
+    }
+  }
+  return 'L1_UNIFORM';
 }
 
 /**
  * Classifies the minimal GPU reconciliation channel required to transition from `prev` to `next`.
  * - `'none'`: no render-relevant differences
- * - `'L1_UNIFORM'`: palette, environment, or `surfaces.*.textCanvas` only (zero rebuild)
+ * - `'L1_UNIFORM'`: palette, environment, `surfaces.*.textCanvas`, `surfaces.*.inscription`,
+ *   or `parametric_tiers` color/gradient/roughness/sheen-only edits (zero rebuild)
  * - `'L2_ATTACHMENTS'`: keyed attachment additions/removals/transforms only (zero static re-batch)
- * - `'L3_STRUCTURAL'`: kit, style, container, layout, topper, plinth, or surface map/color/tiling change
+ * - `'L3_STRUCTURAL'`: kit, style, structural container, layout, topper, plinth, or surface map/color/tiling change
  */
 export function classifySpecDiff(
   prev: TinySceneSpec | null,
@@ -81,12 +110,13 @@ export function classifySpecDiff(
 ): ReconcileDirtyLevel {
   if (!prev) return 'L3_STRUCTURAL';
 
+  const containerDiff = classifyContainerDiff(prev.container, next.container);
   if (
     prev.schemaVersion !== next.schemaVersion ||
     prev.id !== next.id ||
     prev.kit !== next.kit ||
     prev.style !== next.style ||
-    !deepEqual(prev.container, next.container) ||
+    containerDiff === 'L3_STRUCTURAL' ||
     !deepEqual(prev.layout, next.layout) ||
     !deepEqual(prev.topper, next.topper) ||
     !deepEqual(prev.plinth, next.plinth)
@@ -102,10 +132,13 @@ export function classifySpecDiff(
   for (const key of surfaceKeys) {
     const prevSurf = prev.surfaces?.[key];
     const nextSurf = next.surfaces?.[key];
-    if (!deepEqual(stripTextCanvas(prevSurf), stripTextCanvas(nextSurf))) {
+    if (!deepEqual(stripL1SurfaceFields(prevSurf), stripL1SurfaceFields(nextSurf))) {
       return 'L3_STRUCTURAL';
     }
-    if (!deepEqual(prevSurf?.textCanvas, nextSurf?.textCanvas)) {
+    if (
+      !deepEqual(prevSurf?.textCanvas, nextSurf?.textCanvas) ||
+      !deepEqual(prevSurf?.inscription, nextSurf?.inscription)
+    ) {
       hasL1SurfaceChange = true;
     }
   }
@@ -115,6 +148,7 @@ export function classifySpecDiff(
   }
 
   if (
+    containerDiff === 'L1_UNIFORM' ||
     hasL1SurfaceChange ||
     !deepEqual(prev.palette, next.palette) ||
     !deepEqual(prev.environment, next.environment)
