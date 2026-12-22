@@ -20,6 +20,7 @@ export default defineConfig({
       { find: /^@tinyverse\/elements$/, replacement: fromRoot('./packages/elements/src/index.ts') },
       { find: /^@tinyverse\/kit-drink$/, replacement: fromRoot('./kits/drink-kit/src/index.ts') },
       { find: /^@tinyverse\/kit-box$/, replacement: fromRoot('./kits/box-kit/src/index.ts') },
+      { find: /^@tinyverse\/kit-cake$/, replacement: fromRoot('./kits/cake-kit/src/index.ts') },
     ],
   },
   test: {

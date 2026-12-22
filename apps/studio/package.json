@@ -13,6 +13,7 @@
     "@tinyverse/elements": "^0.1.0",
     "@tinyverse/engine": "^0.1.0",
     "@tinyverse/kit-box": "^0.1.0",
+    "@tinyverse/kit-cake": "^0.1.0",
     "@tinyverse/kit-drink": "^0.1.0",
     "@tinyverse/schema": "^0.1.0",
     "react": "^19.0.0",

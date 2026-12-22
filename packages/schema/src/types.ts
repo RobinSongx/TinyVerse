@@ -12,6 +12,9 @@ export type DirtyLevel = 'L1' | 'L2' | 'L3';
 export type PlinthStyle = 'grass_curb' | 'stone_tile';
 export type BoxLidStyle = 'flat' | 'tuck_flap' | 'ribbon';
 export type TierShape = 'round' | 'square' | 'heart';
+export type CameraPresetId = 'hero_45' | 'front' | 'top' | 'back' | 'iso';
+export type StudioLightPresetId = 'patisserie_warm' | 'minimal_bright' | 'editorial_moody';
+export type InscriptionFontStyle = 'handwritten' | 'serif' | 'cute';
 
 export type TopperType =
   | 'flat_lid'
@@ -48,11 +51,16 @@ export interface TierSpec {
   height: number;
   shape?: TierShape;
   color?: string;
+  gradient?: boolean;
+  secondaryColor?: string;
+  roughness?: number;
+  sheen?: number;
 }
 
 export interface ParametricTiersContainerSpec {
   shape: 'parametric_tiers';
   tiers: TierSpec[];
+  boardColor?: string;
 }
 
 export interface CustomGlbContainerSpec {
@@ -77,6 +85,27 @@ export interface SignboardSpec {
   badge?: string;
 }
 
+export interface InscriptionSpec {
+  text: string;
+  placement: 'top' | 'side';
+  color: string;
+  fontStyle: InscriptionFontStyle;
+  offsetX?: number;
+  offsetY?: number;
+  scale?: number;
+  rotationDeg?: number;
+}
+
+export interface SurfaceDescriptor {
+  surfaceId: string;
+  shape: TierShape;
+  centerY: number;
+  radiusX: number;
+  radiusZ: number;
+  innerExcludeRadius?: number;
+  innerExcludeShape?: TierShape;
+}
+
 export interface SurfaceMapsSpec {
   albedo?: string | null;
   normal?: string | null;
@@ -89,6 +118,7 @@ export interface SurfaceSpec {
   maps?: SurfaceMapsSpec;
   color?: string;
   textCanvas?: SignboardSpec;
+  inscription?: InscriptionSpec;
   tiling?: [number, number];
 }
 
@@ -104,6 +134,8 @@ export interface AttachmentSource {
   cell?: [number, number];
   chromaKey?: string;
   partId?: string;
+  color?: string;
+  text?: string;
 }
 
 export interface AttachmentTransform {
@@ -211,6 +243,9 @@ export interface KitPromptPack {
 export interface StylePlugin<TContext = unknown, TState = unknown> {
   id: string;
   description?: string;
+  preferredProjection?: 'orthographic' | 'perspective';
+  cameraFovDeg?: number;
+  configureRenderer?(renderer: unknown): void;
   setup?(context: TContext, spec: TinySceneSpec): TState;
   applyEnvironment?(state: TState, env: EnvironmentSpec, palette: PaletteSpec): void;
   update?(state: TState, dtSeconds: number, elapsedSeconds: number): void;

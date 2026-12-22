@@ -13,6 +13,8 @@ import {
   type BoxLidStyle,
   type ContainerSpec,
   type EnvironmentSpec,
+  type InscriptionFontStyle,
+  type InscriptionSpec,
   type MoodId,
   type PaletteSpec,
   type ParticleKind,
@@ -36,6 +38,13 @@ const WEATHERS = new Set<WeatherId>(['clear', 'cloudy', 'rain', 'snow']);
 const PLINTH_STYLES = new Set<PlinthStyle>(['grass_curb', 'stone_tile']);
 const LID_STYLES = new Set<BoxLidStyle>(['flat', 'tuck_flap', 'ribbon']);
 const TIER_SHAPES = new Set<TierShape>(['round', 'square', 'heart']);
+const INSCRIPTION_PLACEMENTS = new Set<InscriptionSpec['placement']>(['top', 'side']);
+const INSCRIPTION_FONT_STYLES = new Set<InscriptionFontStyle>(['handwritten', 'serif', 'cute']);
+const MAX_INSCRIPTION_LENGTH = 24;
+const MAX_INSCRIPTION_OFFSET = 0.55;
+const MIN_INSCRIPTION_SCALE = 0.6;
+const MAX_INSCRIPTION_SCALE = 1.6;
+const MAX_INSCRIPTION_ROTATION_DEG = 90;
 const ACCESSORIES = new Set<TopperAccessory>(['stopper', 'chimney', 'straw', 'flag', 'sprinkles']);
 const PARTICLES = new Set<ParticleKind>(['steam', 'sakura', 'leaves', 'fireflies']);
 const ATTACHMENT_KINDS = new Set<AttachmentKind>(['cutout_25d', 'procedural_3d', 'glb_mesh']);
@@ -218,18 +227,50 @@ function sanitizeContainer(raw: unknown, warnings: string[]): ContainerSpec {
               ),
               undefined);
       const color = sanitizeOptionalHex(entry.color, `container.tiers[${i}].color`, warnings);
+      let gradient: boolean | undefined;
+      if (entry.gradient !== undefined) {
+        if (typeof entry.gradient === 'boolean') {
+          gradient = entry.gradient;
+        } else {
+          warnings.push(
+            `container.tiers[${i}].gradient (${String(entry.gradient)}) invalid, omitting`,
+          );
+        }
+      }
+      const secondaryColor = sanitizeOptionalHex(
+        entry.secondaryColor,
+        `container.tiers[${i}].secondaryColor`,
+        warnings,
+      );
+      const roughness =
+        entry.roughness !== undefined
+          ? clampWithWarning(entry.roughness, 0, 1, 0.78, `container.tiers[${i}].roughness`, warnings)
+          : undefined;
+      const sheen =
+        entry.sheen !== undefined
+          ? clampWithWarning(entry.sheen, 0, 1, 0.25, `container.tiers[${i}].sheen`, warnings)
+          : undefined;
       tiers.push({
         radius: clampWithWarning(entry.radius, 0.06, 0.42, 0.22, `container.tiers[${i}].radius`, warnings),
         height: clampWithWarning(entry.height, 0.05, 0.35, 0.16, `container.tiers[${i}].height`, warnings),
         ...(shape !== undefined ? { shape } : {}),
         ...(color !== undefined ? { color } : {}),
+        ...(gradient !== undefined ? { gradient } : {}),
+        ...(secondaryColor !== undefined ? { secondaryColor } : {}),
+        ...(roughness !== undefined ? { roughness } : {}),
+        ...(sheen !== undefined ? { sheen } : {}),
       });
     }
     if (tiers.length === 0) {
       warnings.push('container.tiers empty/invalid, using default single tier');
       tiers.push({ radius: 0.22, height: 0.16, shape: 'round' });
     }
-    return { shape: 'parametric_tiers', tiers };
+    const boardColor = sanitizeOptionalHex(raw.boardColor, 'container.boardColor', warnings);
+    return {
+      shape: 'parametric_tiers',
+      tiers,
+      ...(boardColor !== undefined ? { boardColor } : {}),
+    };
   }
 
   if (raw.shape === 'custom_glb') {
@@ -322,6 +363,101 @@ function sanitizeSignboard(raw: unknown, label: string, warnings: string[]): Sig
   };
 }
 
+function sanitizeInscription(raw: unknown, label: string, warnings: string[]): InscriptionSpec {
+  const rec = isRecord(raw) ? raw : {};
+  if (!isRecord(raw)) {
+    warnings.push(`${label} invalid, using defaults`);
+  }
+
+  let text = '';
+  if (typeof rec.text === 'string') {
+    const cleaned = rec.text.replace(/[\r\n]+/g, ' ').trim();
+    const chars = Array.from(cleaned);
+    if (chars.length > MAX_INSCRIPTION_LENGTH) {
+      warnings.push(
+        `${label}.text length (${chars.length}) truncated to ${MAX_INSCRIPTION_LENGTH}`,
+      );
+      text = chars.slice(0, MAX_INSCRIPTION_LENGTH).join('');
+    } else {
+      text = cleaned;
+    }
+  } else {
+    warnings.push(`${label}.text missing/invalid, using ""`);
+  }
+
+  const placement = pickEnum(
+    rec.placement,
+    INSCRIPTION_PLACEMENTS,
+    'top',
+    `${label}.placement`,
+    warnings,
+  );
+  const color = sanitizeHex(rec.color, '#4A2C2A', `${label}.color`, warnings);
+  const fontStyle = pickEnum(
+    rec.fontStyle,
+    INSCRIPTION_FONT_STYLES,
+    'handwritten',
+    `${label}.fontStyle`,
+    warnings,
+  );
+
+  const offsetX =
+    rec.offsetX !== undefined
+      ? clampWithWarning(
+          rec.offsetX,
+          -MAX_INSCRIPTION_OFFSET,
+          MAX_INSCRIPTION_OFFSET,
+          0,
+          `${label}.offsetX`,
+          warnings,
+        )
+      : undefined;
+  const offsetY =
+    rec.offsetY !== undefined
+      ? clampWithWarning(
+          rec.offsetY,
+          -MAX_INSCRIPTION_OFFSET,
+          MAX_INSCRIPTION_OFFSET,
+          0,
+          `${label}.offsetY`,
+          warnings,
+        )
+      : undefined;
+  const scale =
+    rec.scale !== undefined
+      ? clampWithWarning(
+          rec.scale,
+          MIN_INSCRIPTION_SCALE,
+          MAX_INSCRIPTION_SCALE,
+          1,
+          `${label}.scale`,
+          warnings,
+        )
+      : undefined;
+  const rotationDeg =
+    rec.rotationDeg !== undefined
+      ? clampWithWarning(
+          rec.rotationDeg,
+          -MAX_INSCRIPTION_ROTATION_DEG,
+          MAX_INSCRIPTION_ROTATION_DEG,
+          0,
+          `${label}.rotationDeg`,
+          warnings,
+        )
+      : undefined;
+
+  return {
+    text,
+    placement,
+    color,
+    fontStyle,
+    ...(offsetX !== undefined ? { offsetX } : {}),
+    ...(offsetY !== undefined ? { offsetY } : {}),
+    ...(scale !== undefined ? { scale } : {}),
+    ...(rotationDeg !== undefined ? { rotationDeg } : {}),
+  };
+}
+
 const UNSAFE_SURFACE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 function sanitizeSurfaces(raw: unknown, warnings: string[]): Record<string, SurfaceSpec> {
@@ -369,6 +505,14 @@ function sanitizeSurfaces(raw: unknown, warnings: string[]): Record<string, Surf
       surface.textCanvas = sanitizeSignboard(
         entry.textCanvas,
         `surfaces.${key}.textCanvas`,
+        warnings,
+      );
+    }
+
+    if (entry.inscription !== undefined) {
+      surface.inscription = sanitizeInscription(
+        entry.inscription,
+        `surfaces.${key}.inscription`,
         warnings,
       );
     }
@@ -545,6 +689,26 @@ function sanitizeAttachments(raw: unknown, warnings: string[]): AttachmentSpec[]
           source.partId = rawSrc.partId.trim();
         } else {
           warnings.push(`attachment.${id}.source.partId invalid, omitting`);
+        }
+      }
+      const srcColor = sanitizeOptionalHex(
+        rawSrc.color,
+        `attachment.${id}.source.color`,
+        warnings,
+      );
+      if (srcColor !== undefined) {
+        source.color = srcColor;
+      }
+      if (rawSrc.text !== undefined) {
+        if (typeof rawSrc.text === 'string') {
+          const trimmed = rawSrc.text.trim();
+          if (trimmed.length > 0) {
+            source.text = trimmed;
+          } else {
+            warnings.push(`attachment.${id}.source.text empty, omitting`);
+          }
+        } else {
+          warnings.push(`attachment.${id}.source.text invalid, omitting`);
         }
       }
     }

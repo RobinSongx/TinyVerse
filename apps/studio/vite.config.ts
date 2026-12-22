@@ -21,6 +21,7 @@ export default defineConfig({
       { find: /^@tinyverse\/elements$/, replacement: fromRepoRoot('../../packages/elements/src/index.ts') },
       { find: /^@tinyverse\/kit-drink$/, replacement: fromRepoRoot('../../kits/drink-kit/src/index.ts') },
       { find: /^@tinyverse\/kit-box$/, replacement: fromRepoRoot('../../kits/box-kit/src/index.ts') },
+      { find: /^@tinyverse\/kit-cake$/, replacement: fromRepoRoot('../../kits/cake-kit/src/index.ts') },
     ],
   },
   build: {

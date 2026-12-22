@@ -29,7 +29,8 @@
       "@tinyverse/elements": ["packages/elements/src/index.ts"],
       "@tinyverse/elements/react": ["packages/elements/src/react.tsx"],
       "@tinyverse/kit-drink": ["kits/drink-kit/src/index.ts"],
-      "@tinyverse/kit-box": ["kits/box-kit/src/index.ts"]
+      "@tinyverse/kit-box": ["kits/box-kit/src/index.ts"],
+      "@tinyverse/kit-cake": ["kits/cake-kit/src/index.ts"]
     }
   }
 }
