@@ -1,6 +1,7 @@
 import * as THREE from 'three/webgpu';
 import {
   PLINTH_SIZE,
+  surfaceUvToNormalized,
   validateSpec,
   type AddonPlugin,
   type AttachmentSpec,
@@ -1129,6 +1130,7 @@ export function createTinyVerseEngine(
     spec: TinySceneSpec,
     metrics: ContainerMetrics,
     customSlots: Record<string, THREE.Matrix4>,
+    surfaces: SurfaceDescriptor[] = metrics.surfaceDescriptors ?? [],
   ): THREE.Vector3 => {
     if (attachment.anchor.mode === 'slot') {
       const slotId = attachment.anchor.slotId;
@@ -1145,6 +1147,16 @@ export function createTinyVerseEngine(
       }
       return new THREE.Vector3(0, 0, 0);
     }
+    const anchorSurfaceId = attachment.anchor.surfaceId;
+    const planarSurface = surfaces.find((d) => d.surfaceId === anchorSurfaceId);
+    if (planarSurface) {
+      const { x: normX, z: normZ } = surfaceUvToNormalized(attachment.anchor.uv);
+      return new THREE.Vector3(
+        normX * planarSurface.radiusX,
+        planarSurface.centerY + (attachment.anchor.offsetY ?? 0),
+        normZ * planarSurface.radiusZ,
+      );
+    }
     const [u, v] = attachment.anchor.uv;
     const angle = (u - 0.5) * Math.PI * 2 + Math.PI * 0.25;
     const radius = Math.max(metrics.bottomRadius, metrics.topRadius) + 0.01;
@@ -1160,8 +1172,9 @@ export function createTinyVerseEngine(
     outlineMat: THREE.Material,
     mountId: number,
     token: number,
+    surfaces: SurfaceDescriptor[] = metrics.surfaceDescriptors ?? [],
   ): Promise<MountedAttachmentRecord | null> => {
-    const position = resolveAttachmentPosition(attachment, spec, metrics, customSlots);
+    const position = resolveAttachmentPosition(attachment, spec, metrics, customSlots, surfaces);
     const textureUris: string[] = [];
 
     if (attachment.kind === 'procedural_3d' || attachment.kind === 'glb_mesh') {
@@ -1972,6 +1985,7 @@ export function createTinyVerseEngine(
           outlineMat,
           mountSeq,
           token,
+          active.surfaceDescriptors,
         );
         if (!loadGate.isCurrent(token)) {
           if (rec) {

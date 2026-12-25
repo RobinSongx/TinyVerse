@@ -123,13 +123,63 @@ interface FakePointerEvent {
 }
 
 function makeFakeCanvas(width = 800, height = 600) {
+  let rectWidth = width;
+  let rectHeight = height;
   const captureListeners = new Map<string, Set<(ev: unknown) => void>>();
   const bubbleListeners = new Map<string, Set<(ev: unknown) => void>>();
+  const docListeners = new Map<string, Set<(ev: unknown) => void>>();
   const capturedPointers = new Set<number>();
 
   const getMap = (opts?: boolean | AddEventListenerOptions | EventListenerOptions) => {
     const capture = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
     return capture ? captureListeners : bubbleListeners;
+  };
+
+  const makeEvent = (
+    type: string,
+    init: {
+      pointerId?: number;
+      pointerType?: string;
+      button?: number;
+      clientX?: number;
+      clientY?: number;
+    } = {},
+  ): FakePointerEvent => ({
+    type,
+    pointerId: init.pointerId ?? 1,
+    pointerType: init.pointerType ?? 'mouse',
+    button: init.button ?? 0,
+    clientX: init.clientX ?? 0,
+    clientY: init.clientY ?? 0,
+    defaultPrevented: false,
+    stoppedImmediate: false,
+    stopImmediatePropagation() {
+      this.stoppedImmediate = true;
+    },
+    preventDefault() {
+      this.defaultPrevented = true;
+    },
+  });
+
+  const dispatchDoc = (
+    type: string,
+    init: {
+      pointerId?: number;
+      pointerType?: string;
+      button?: number;
+      clientX?: number;
+      clientY?: number;
+    } = {},
+  ): FakePointerEvent => {
+    const ev = makeEvent(type, init);
+    const set = docListeners.get(type);
+    if (set) {
+      for (const fn of [...set]) {
+        fn(ev);
+        if (ev.stoppedImmediate) return ev;
+      }
+    }
+    return ev;
   };
 
   const dispatch = (
@@ -142,22 +192,7 @@ function makeFakeCanvas(width = 800, height = 600) {
       clientY?: number;
     } = {},
   ): FakePointerEvent => {
-    const ev: FakePointerEvent = {
-      type,
-      pointerId: init.pointerId ?? 1,
-      pointerType: init.pointerType ?? 'mouse',
-      button: init.button ?? 0,
-      clientX: init.clientX ?? 0,
-      clientY: init.clientY ?? 0,
-      defaultPrevented: false,
-      stoppedImmediate: false,
-      stopImmediatePropagation() {
-        this.stoppedImmediate = true;
-      },
-      preventDefault() {
-        this.defaultPrevented = true;
-      },
-    };
+    const ev = makeEvent(type, init);
     const capSet = captureListeners.get(type);
     if (capSet) {
       for (const fn of [...capSet]) {
@@ -168,6 +203,13 @@ function makeFakeCanvas(width = 800, height = 600) {
     const bubSet = bubbleListeners.get(type);
     if (bubSet) {
       for (const fn of [...bubSet]) {
+        fn(ev);
+        if (ev.stoppedImmediate) return ev;
+      }
+    }
+    const docSet = docListeners.get(type);
+    if (docSet) {
+      for (const fn of [...docSet]) {
         fn(ev);
         if (ev.stoppedImmediate) return ev;
       }
@@ -183,8 +225,13 @@ function makeFakeCanvas(width = 800, height = 600) {
     clientHeight: height,
     style: { touchAction: '', cursor: '' },
     ownerDocument: {
-      addEventListener: () => {},
-      removeEventListener: () => {},
+      addEventListener: (type: string, fn: (ev: unknown) => void) => {
+        if (!docListeners.has(type)) docListeners.set(type, new Set());
+        docListeners.get(type)!.add(fn);
+      },
+      removeEventListener: (type: string, fn: (ev: unknown) => void) => {
+        docListeners.get(type)?.delete(fn);
+      },
     },
     addEventListener: (
       type: string,
@@ -202,7 +249,7 @@ function makeFakeCanvas(width = 800, height = 600) {
     ) => {
       getMap(opts).get(type)?.delete(fn);
     },
-    getBoundingClientRect: () => ({ left: 0, top: 0, width, height }),
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: rectWidth, height: rectHeight }),
     setPointerCapture: (id: number) => {
       capturedPointers.add(id);
     },
@@ -246,11 +293,22 @@ function makeFakeCanvas(width = 800, height = 600) {
   return {
     canvas: canvas as unknown as HTMLCanvasElement,
     dispatch,
+    dispatchDoc,
+    setRectSize: (w: number, h: number) => {
+      rectWidth = w;
+      rectHeight = h;
+    },
     hasCapture: (id: number) => capturedPointers.has(id),
     listenerCount: () => {
       let total = 0;
       for (const s of captureListeners.values()) total += s.size;
       for (const s of bubbleListeners.values()) total += s.size;
+      for (const s of docListeners.values()) total += s.size;
+      return total;
+    },
+    docListenerCount: () => {
+      let total = 0;
+      for (const s of docListeners.values()) total += s.size;
       return total;
     },
   };
@@ -929,6 +987,252 @@ describe('createEditorAddon pointer interactions, billboard picking, gizmo, coex
       expect(hostRef!.camera.position.y).toBeCloseTo(expectedPos.y, 3);
       expect(hostRef!.camera.position.z).toBeCloseTo(expectedPos.z, 3);
     }
+
+    engine.dispose();
+  });
+
+  it('does not leak pointerIds on off-canvas pointerup or 0x0 canvas pointerdown', async () => {
+    const fake = makeFakeCanvas(800, 600);
+    const renderer = makeFakeRenderer();
+    const engine = createTinyVerseEngine(fake.canvas, { rendererFactory: () => renderer });
+
+    let hostRef: EngineAddonHost | null = null;
+    engine.useAddon({
+      id: 'probe',
+      attach(host) {
+        hostRef = host;
+        return {};
+      },
+    });
+    const selectedLog: Array<string | null> = [];
+    const editor = createEditorAddon({
+      initialDragEnabled: true,
+      onSelectAttachment: (id) => selectedLog.push(id),
+    });
+    engine.useAddon(editor);
+
+    await engine.init();
+    await engine.loadSpec(makeCakeSpec(), { animateEntrance: false });
+    engine.setCameraPreset('top', true);
+
+    const record = hostRef!.getMounted()[0];
+    const att = record.attachmentsById.get('att-lower-3d')!;
+    record.root.updateMatrixWorld(true);
+    const hitWorld = new THREE.Box3().setFromObject(att.node).getCenter(new THREE.Vector3());
+    const hitScreen = projectToScreen(hitWorld, hostRef!.camera, 800, 600);
+
+    // 1. 0x0 canvas pointerdown must NOT leak pointerId into activePointers
+    fake.setRectSize(0, 0);
+    fake.dispatch('pointerdown', { pointerId: 101, clientX: 50, clientY: 50 });
+    fake.setRectSize(800, 600);
+
+    // Subsequent single-finger tap must succeed (activePointers must still be empty)
+    selectedLog.length = 0;
+    fake.dispatch('pointerdown', {
+      pointerId: 102,
+      clientX: hitScreen.x,
+      clientY: hitScreen.y,
+    });
+    fake.dispatch('pointerup', {
+      pointerId: 102,
+      clientX: hitScreen.x + 1,
+      clientY: hitScreen.y,
+    });
+    expect(selectedLog).toEqual(['att-lower-3d']);
+
+    // 2. Off-canvas pointerup (fired on ownerDocument, not canvas) must release pointerId
+    selectedLog.length = 0;
+    fake.dispatch('pointerdown', { pointerId: 103, clientX: 10, clientY: 10 });
+    fake.dispatchDoc('pointerup', { pointerId: 103, clientX: 11, clientY: 10 });
+    expect(selectedLog).toEqual([null]);
+
+    // Subsequent tap on attachment must still work (no leaked pointerId 103)
+    selectedLog.length = 0;
+    fake.dispatch('pointerdown', {
+      pointerId: 104,
+      clientX: hitScreen.x,
+      clientY: hitScreen.y,
+    });
+    fake.dispatch('pointerup', {
+      pointerId: 104,
+      clientX: hitScreen.x + 1,
+      clientY: hitScreen.y,
+    });
+    expect(selectedLog).toEqual(['att-lower-3d']);
+
+    // Disposing editor cleans up ownerDocument pointer listeners
+    const docListenersBefore = fake.docListenerCount();
+    expect(docListenersBefore).toBeGreaterThanOrEqual(2);
+    editor.dispose();
+    expect(fake.docListenerCount()).toBe(0);
+
+    engine.dispose();
+  });
+
+  it('onClear mid-drag aborts without committing, releases controls, and clears selectedAttachmentId', async () => {
+    const fake = makeFakeCanvas(800, 600);
+    const renderer = makeFakeRenderer();
+    const engine = createTinyVerseEngine(fake.canvas, { rendererFactory: () => renderer });
+
+    let hostRef: EngineAddonHost | null = null;
+    engine.useAddon({
+      id: 'probe',
+      attach(host) {
+        hostRef = host;
+        return {};
+      },
+    });
+    const selectedLog: Array<string | null> = [];
+    const dragLog: Array<{ id: string; surfaceId: string; uv: [number, number] }> = [];
+    const commitLog: Array<{ id: string; surfaceId: string; uv: [number, number] }> = [];
+    const editor = createEditorAddon({
+      initialDragEnabled: true,
+      onSelectAttachment: (id) => selectedLog.push(id),
+      onDragAttachment: (id, surfaceId, uv) => dragLog.push({ id, surfaceId, uv }),
+      onCommitAttachmentDrag: (id, surfaceId, uv) => commitLog.push({ id, surfaceId, uv }),
+    });
+    engine.useAddon(editor);
+
+    await engine.init();
+    await engine.loadSpec(makeCakeSpec(), { animateEntrance: false });
+    engine.setCameraPreset('top', true);
+
+    let controlsEnabled = true;
+    hostRef!.registerControlsBridge({
+      getAutoRotate: () => false,
+      setAutoRotate: () => {},
+      setEnabled: (enabled) => {
+        controlsEnabled = enabled;
+      },
+      syncAfterTeleport: () => {},
+      getTarget: () => new THREE.Vector3(0, 0.27, 0),
+      setTarget: () => {},
+    });
+
+    const record = hostRef!.getMounted()[0];
+    const att = record.attachmentsById.get('att-lower-3d')!;
+    record.root.updateMatrixWorld(true);
+    const hitWorld = new THREE.Box3().setFromObject(att.node).getCenter(new THREE.Vector3());
+    const hitScreen = projectToScreen(hitWorld, hostRef!.camera, 800, 600);
+
+    editor.selectAttachment('att-lower-3d');
+    selectedLog.length = 0;
+
+    // Start dragging > 4px so hasDragged is true and controls are locked
+    fake.dispatch('pointerdown', {
+      pointerId: 201,
+      clientX: hitScreen.x,
+      clientY: hitScreen.y,
+    });
+    fake.dispatch('pointermove', {
+      pointerId: 201,
+      clientX: hitScreen.x + 30,
+      clientY: hitScreen.y - 10,
+    });
+    expect(dragLog.length).toBe(1);
+    expect(controlsEnabled).toBe(false);
+
+    // Clear mounted scene mid-drag (e.g., loading a new scene)
+    hostRef!.clearMounted();
+    expect(commitLog).toEqual([]);
+    expect(controlsEnabled).toBe(true);
+    expect(editor.getSelectedAttachmentId()).toBeNull();
+    expect(selectedLog).toEqual([null]);
+    expect(hostRef!.scene.getObjectByName('selection_ring')?.visible).toBe(false);
+
+    // Duplicate clear must NOT emit duplicate null selection notifications
+    selectedLog.length = 0;
+    hostRef!.clearMounted();
+    expect(selectedLog).toEqual([]);
+
+    engine.dispose();
+  });
+
+  it('places planar surface-anchored parametric_tiers attachments at exact world (x, centerY, z)', async () => {
+    const fake = makeFakeCanvas(800, 600);
+    const renderer = makeFakeRenderer();
+    const engine = createTinyVerseEngine(fake.canvas, { rendererFactory: () => renderer });
+
+    let hostRef: EngineAddonHost | null = null;
+    engine.useAddon({
+      id: 'probe',
+      attach(host) {
+        hostRef = host;
+        return {};
+      },
+    });
+    const editor = createEditorAddon({ initialDragEnabled: true });
+    engine.useAddon(editor);
+
+    await engine.init();
+    // validateSpec caps parametric_tiers radius to 0.42; use explicit in-range radii:
+    // tier_1 (bottom): radius 0.4, height 0.25 -> centerY = 0.25
+    // tier_0 (top): radius 0.24, height 0.22 -> centerY = 0.47
+    const spec = makeCakeSpec({
+      container: {
+        shape: 'parametric_tiers',
+        tiers: [
+          { radius: 0.4, height: 0.25, shape: 'round', color: '#FFF5EB' },
+          { radius: 0.24, height: 0.22, shape: 'round', color: '#FDE8E8' },
+        ],
+      },
+    });
+    await engine.loadSpec(spec, { animateEntrance: false });
+
+    const record = hostRef!.getMounted()[0];
+    const topAtt = record.attachmentsById.get('att-top-billboard')!;
+    const lowerAtt = record.attachmentsById.get('att-lower-3d')!;
+
+    // tier_0 uv=[0.5, 0.5] -> norm=[0, 0] -> (0, 0.47, 0)
+    expect(topAtt.node.position.x).toBeCloseTo(0, 5);
+    expect(topAtt.node.position.y).toBeCloseTo(0.47, 5);
+    expect(topAtt.node.position.z).toBeCloseTo(0, 5);
+
+    // tier_1 uv=[0.9, 0.5] -> norm=[0.8, 0] -> (0.8 * 0.4, 0.25, 0) = (0.32, 0.25, 0)
+    expect(lowerAtt.node.position.x).toBeCloseTo(0.32, 5);
+    expect(lowerAtt.node.position.y).toBeCloseTo(0.25, 5);
+    expect(lowerAtt.node.position.z).toBeCloseTo(0, 5);
+
+    // Explicit [0.85, 0.5] via L2 updateSpec -> (0.7 * 0.4, 0.25, 0) = (0.28, 0.25, 0)
+    const updated = structuredClone(spec);
+    updated.attachments[1].anchor = {
+      mode: 'surface',
+      surfaceId: 'tier_1',
+      uv: [0.85, 0.5],
+    };
+    const level = await engine.updateSpec(updated);
+    expect(level).toBe('L2_ATTACHMENTS');
+    const updatedLower = hostRef!.getMounted()[0].attachmentsById.get('att-lower-3d')!;
+    expect(updatedLower.node.position.x).toBeCloseTo(0.28, 5);
+    expect(updatedLower.node.position.y).toBeCloseTo(0.25, 5);
+    expect(updatedLower.node.position.z).toBeCloseTo(0, 5);
+
+    // Confirm worldPointToSurfaceUv round-trips back to exact [0.85, 0.5] with zero jump
+    const tier1Desc = hostRef!.getSurfaceDescriptors().find((d) => d.surfaceId === 'tier_1')!;
+    const roundTripUv = worldPointToSurfaceUv(
+      updatedLower.node.position.x,
+      updatedLower.node.position.z,
+      tier1Desc,
+    );
+    expect(roundTripUv[0]).toBeCloseTo(0.85, 5);
+    expect(roundTripUv[1]).toBeCloseTo(0.5, 5);
+
+    // Also verify frustum surface anchor without matching planar descriptor retains cylindrical placement
+    const drinkSpec = makeSimpleDrinkSpec('cyl-fallback');
+    drinkSpec.attachments = [
+      {
+        id: 'cyl-wrap-att',
+        kind: 'procedural_3d',
+        anchor: { mode: 'surface', surfaceId: 'wrap', uv: [0.5, 0.5] },
+        source: { partId: 'missing_fallback_box' },
+      },
+    ];
+    await engine.loadSpec(drinkSpec, { animateEntrance: false });
+    const cylAtt = hostRef!.getMounted()[0].attachmentsById.get('cyl-wrap-att')!;
+    const expectedR = 0.24 + 0.01;
+    expect(cylAtt.node.position.x).toBeCloseTo(Math.sin(Math.PI * 0.25) * expectedR, 5);
+    expect(cylAtt.node.position.y).toBeCloseTo(0.5 * 0.42, 5);
+    expect(cylAtt.node.position.z).toBeCloseTo(Math.cos(Math.PI * 0.25) * expectedR, 5);
 
     engine.dispose();
   });

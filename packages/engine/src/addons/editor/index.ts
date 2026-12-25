@@ -328,13 +328,17 @@ export function createEditorAddon(options: EditorAddonOptions = {}): EditorAddon
       if (host?.registerAddonHooks) {
         state.unregisterHooks = host.registerAddonHooks({
           onClear: () => {
-            state.picker?.cancelActiveInteraction();
+            state.picker?.abortActiveInteraction();
             dragPreview = null;
             if (state.selectionRing) {
               state.selectionRing.visible = false;
             }
             if (state.hiddenForSnapshot) {
               state.ringVisibleBeforeSnapshot = false;
+            }
+            if (state.selectedAttachmentId !== null) {
+              state.selectedAttachmentId = null;
+              options.onSelectAttachment?.(null);
             }
           },
           onBeforeSnapshot: () => {
@@ -394,7 +398,7 @@ export function createEditorAddon(options: EditorAddonOptions = {}): EditorAddon
     setDragEnabled(enabled: boolean): void {
       if (!activeState) return;
       if (!enabled && activeState.dragEnabled) {
-        activeState.picker?.cancelActiveInteraction();
+        activeState.picker?.commitActiveInteraction();
       }
       activeState.dragEnabled = enabled;
     },

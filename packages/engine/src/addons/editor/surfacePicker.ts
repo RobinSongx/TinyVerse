@@ -125,6 +125,7 @@ function findAttachmentId(
  */
 export class SurfacePicker {
   private readonly canvas: HTMLCanvasElement;
+  private readonly releaseTarget: Pick<EventTarget, 'addEventListener' | 'removeEventListener'>;
   private readonly getCamera: () => THREE.Camera;
   private readonly setControlsEnabled: (enabled: boolean) => void;
   private readonly getPickRoots: () => {
@@ -158,6 +159,7 @@ export class SurfacePicker {
 
   constructor(options: SurfacePickerOptions) {
     this.canvas = options.canvas;
+    this.releaseTarget = options.canvas.ownerDocument ?? options.canvas;
     this.getCamera = options.getCamera;
     this.setControlsEnabled = options.setControlsEnabled;
     this.getPickRoots = options.getPickRoots;
@@ -168,8 +170,8 @@ export class SurfacePicker {
 
     this.canvas.addEventListener('pointerdown', this.handlePointerDown, { capture: true });
     this.canvas.addEventListener('pointermove', this.handlePointerMove);
-    this.canvas.addEventListener('pointerup', this.handlePointerUp);
-    this.canvas.addEventListener('pointercancel', this.handlePointerCancel);
+    this.releaseTarget.addEventListener('pointerup', this.handlePointerUp as EventListener);
+    this.releaseTarget.addEventListener('pointercancel', this.handlePointerCancel as EventListener);
   }
 
   private setControlsLocked(locked: boolean): void {
@@ -246,9 +248,17 @@ export class SurfacePicker {
   }
 
   /**
+   * Aborts any active interaction without committing pending drag changes and releases locks.
+   */
+  abortActiveInteraction(): void {
+    this.activePointers.clear();
+    this.resetInteraction();
+  }
+
+  /**
    * Commits any active in-progress drag and resets pointer state & control locks.
    */
-  cancelActiveInteraction(): void {
+  commitActiveInteraction(): void {
     this.commitAndReset();
   }
 
@@ -295,15 +305,15 @@ export class SurfacePicker {
       return;
     }
 
+    if (!this.updateRayFromEvent(event)) {
+      return;
+    }
+
     this.activePointers.add(event.pointerId);
     // Cancel single-pointer interaction as soon as a second pointer joins (e.g. pinch zoom),
     // committing any active drag so position state is never left stranded.
     if (this.activePointers.size > 1) {
-      this.commitAndReset();
-      return;
-    }
-
-    if (!this.updateRayFromEvent(event)) {
+      this.commitActiveInteraction();
       return;
     }
 
@@ -450,8 +460,11 @@ export class SurfacePicker {
   dispose(): void {
     this.canvas.removeEventListener('pointerdown', this.handlePointerDown, { capture: true });
     this.canvas.removeEventListener('pointermove', this.handlePointerMove);
-    this.canvas.removeEventListener('pointerup', this.handlePointerUp);
-    this.canvas.removeEventListener('pointercancel', this.handlePointerCancel);
+    this.releaseTarget.removeEventListener('pointerup', this.handlePointerUp as EventListener);
+    this.releaseTarget.removeEventListener(
+      'pointercancel',
+      this.handlePointerCancel as EventListener,
+    );
     this.activePointers.clear();
     this.resetInteraction();
   }
