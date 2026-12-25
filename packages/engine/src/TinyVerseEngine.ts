@@ -62,7 +62,11 @@ import {
   type EngineCategoryKit,
   type EngineRegistries,
 } from './registries';
-import { createStudioStyle } from './styles/studio/index';
+import {
+  createStudioStyle,
+  type StudioStylePlugin,
+  type StudioStyleState,
+} from './styles/studio/index';
 import {
   MOOD_PRESETS,
   WEATHER_PRESETS,
@@ -453,6 +457,67 @@ function isToonStyleState(state: unknown): state is ToonStyleState {
   return 'root' in candidate && 'uniforms' in candidate && 'particleUniforms' in candidate;
 }
 
+function isStudioStyleState(state: unknown): state is StudioStyleState {
+  if (!state || typeof state !== 'object') return false;
+  const candidate = state as Partial<StudioStyleState>;
+  return (
+    'turntableGroup' in candidate &&
+    'keyLight' in candidate &&
+    typeof candidate.setBackdropVisible === 'function'
+  );
+}
+
+interface CapturedRendererState {
+  hasShadowMap: boolean;
+  shadowEnabled?: boolean;
+  hasShadowType: boolean;
+  shadowType?: number;
+  hasToneMapping: boolean;
+  toneMapping?: number;
+  hasToneMappingExposure: boolean;
+  toneMappingExposure?: number;
+}
+
+function captureRendererState(renderer: RendererLike): CapturedRendererState {
+  const r = renderer as {
+    shadowMap?: { enabled?: boolean; type?: number };
+    toneMapping?: number;
+    toneMappingExposure?: number;
+  };
+  const hasShadowMap = Boolean(r.shadowMap && typeof r.shadowMap === 'object');
+  const hasShadowType = hasShadowMap && 'type' in (r.shadowMap as object);
+  return {
+    hasShadowMap,
+    shadowEnabled: r.shadowMap?.enabled,
+    hasShadowType,
+    shadowType: r.shadowMap?.type,
+    hasToneMapping: 'toneMapping' in r,
+    toneMapping: r.toneMapping,
+    hasToneMappingExposure: 'toneMappingExposure' in r,
+    toneMappingExposure: r.toneMappingExposure,
+  };
+}
+
+function restoreRendererState(renderer: RendererLike, state: CapturedRendererState): void {
+  const r = renderer as {
+    shadowMap?: { enabled?: boolean; type?: number };
+    toneMapping?: number;
+    toneMappingExposure?: number;
+  };
+  if (state.hasShadowMap && r.shadowMap && typeof r.shadowMap === 'object') {
+    r.shadowMap.enabled = state.shadowEnabled;
+    if (state.hasShadowType) {
+      r.shadowMap.type = state.shadowType;
+    }
+  }
+  if (state.hasToneMapping) {
+    r.toneMapping = state.toneMapping;
+  }
+  if (state.hasToneMappingExposure) {
+    r.toneMappingExposure = state.toneMappingExposure;
+  }
+}
+
 function countSceneMeshes(root: THREE.Object3D): number {
   let count = 0;
   root.traverse((obj) => {
@@ -655,6 +720,7 @@ export function createTinyVerseEngine(
   };
 
   let renderer: RendererLike | null = null;
+  let baseRendererState: CapturedRendererState | null = null;
   let backend: BackendKind | null = null;
   let initialized = false;
   let running = false;
@@ -849,10 +915,47 @@ export function createTinyVerseEngine(
     return target.surfaceDescriptors.map((desc) => ({ ...desc }));
   };
 
+  const computeMountedTurntableRadius = (): number => {
+    let maxRadius = 0;
+    for (const item of mounted) {
+      const m = item.metrics;
+      const itemRadius = Math.max(
+        m.bottomRadius,
+        m.topRadius,
+        (m.width ?? 0) * 0.5,
+        (m.depth ?? 0) * 0.5,
+        item.tierLayout?.maxRadius ?? 0,
+      );
+      const radialReach = Math.hypot(item.root.position.x, item.root.position.z) + itemRadius;
+      if (Number.isFinite(radialReach) && radialReach > maxRadius) {
+        maxRadius = radialReach;
+      }
+    }
+    return maxRadius;
+  };
+
+  const syncStudioTurntable = (): void => {
+    if (
+      activeStyle &&
+      activeStyle.id === 'studio' &&
+      isStudioStyleState(activeStyleState) &&
+      'updateTurntableRadius' in activeStyle &&
+      typeof (activeStyle as StudioStylePlugin).updateTurntableRadius === 'function' &&
+      mounted.length > 0
+    ) {
+      (activeStyle as StudioStylePlugin).updateTurntableRadius(
+        activeStyleState,
+        computeMountedTurntableRadius(),
+      );
+    }
+  };
+
   const applyBackdropVisibility = (visible: boolean): void => {
     backdropVisible = visible;
     if (isToonStyleState(activeStyleState) && activeStyleState.backdrop) {
       activeStyleState.backdrop.mesh.visible = visible;
+    } else if (isStudioStyleState(activeStyleState)) {
+      activeStyleState.setBackdropVisible(visible);
     }
   };
 
@@ -885,7 +988,12 @@ export function createTinyVerseEngine(
     } else if (activeStyle?.applyEnvironment && mounted[0]) {
       activeStyle.applyEnvironment(
         activeStyleState,
-        mounted[0].spec.environment,
+        {
+          ...mounted[0].spec.environment,
+          mood: currentMood,
+          weather: currentWeather,
+          windSpeedKmh,
+        },
         mounted[0].spec.palette,
       );
     }
@@ -910,10 +1018,14 @@ export function createTinyVerseEngine(
       return;
     }
     const hadPreviousStyle = activeStyle !== null;
+    presetAnim = null;
     disposeActiveStyle();
     activeStyle = nextPlugin;
-    if (nextPlugin.configureRenderer && renderer) {
-      nextPlugin.configureRenderer(renderer);
+    if (renderer) {
+      if (baseRendererState) {
+        restoreRendererState(renderer, baseRendererState);
+      }
+      nextPlugin.configureRenderer?.(renderer);
     }
     if (nextPlugin.preferredProjection !== undefined || hadPreviousStyle) {
       const nextProj = nextPlugin.preferredProjection ?? 'orthographic';
@@ -932,6 +1044,7 @@ export function createTinyVerseEngine(
           scene,
           uniforms,
           camera: cameraRig.getActiveCamera(),
+          renderer: renderer ?? undefined,
           enableBackdrop: true,
           enableCelestial: true,
           enableClouds: true,
@@ -940,6 +1053,7 @@ export function createTinyVerseEngine(
         spec,
       ) ?? null;
     applyBackdropVisibility(backdropVisible);
+    syncStudioTurntable();
   };
 
   const releaseItemTextures = (item: MountedSceneRecord): void => {
@@ -1370,6 +1484,7 @@ export function createTinyVerseEngine(
       inscriptionHandle,
     };
     mounted.push(record);
+    syncStudioTurntable();
     if (!opts.deferPickSync) {
       pickSyncFn?.();
     }
@@ -1524,9 +1639,7 @@ export function createTinyVerseEngine(
       syncMoodWeatherFromSpec(nextSpec, true);
       if (activeStyle && activeStyleState !== null) {
         activeStyle.applyEnvironment?.(activeStyleState, nextSpec.environment, nextSpec.palette);
-        if (isToonStyleState(activeStyleState) && activeStyleState.backdrop) {
-          activeStyleState.backdrop.mesh.visible = backdropVisible;
-        }
+        applyBackdropVisibility(backdropVisible);
       }
     }
     if (paletteChanged) {
@@ -1739,6 +1852,7 @@ export function createTinyVerseEngine(
     }
 
     renderer = candidate;
+    baseRendererState = captureRendererState(renderer);
 
     renderer.setClearColor(0x000000, 0);
     if (activeStyle?.configureRenderer) {
@@ -1941,6 +2055,7 @@ export function createTinyVerseEngine(
         }
       }
       active.attachmentsById.clear();
+      syncStudioTurntable();
       pickSyncFn?.();
       notifyAddonsSpecChange(replacement.spec, 'L3_STRUCTURAL');
       emit('specChange', { spec: replacement.spec, dirty: 'L3_STRUCTURAL' });
