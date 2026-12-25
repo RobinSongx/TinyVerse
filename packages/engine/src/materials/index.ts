@@ -38,6 +38,19 @@ export {
   createSnowParticleMaterial,
   type ParticleUniformsHandle,
 } from './particles';
+export {
+  createButtercreamMaterial,
+  createDripGanacheMaterial,
+  createGoldMaterial,
+  createOakMaterial,
+  createPearlMaterial,
+  createPipingMaterial,
+  createPorcelainMaterial,
+  createSatinRibbonMaterial,
+  createShadowCatcherMaterial,
+  type ButtercreamParams,
+  type StudioButtercreamHandle,
+} from './studio';
 
 export type ManagedMaterialKind = 'toon' | 'standard' | 'unlit' | 'glass';
 

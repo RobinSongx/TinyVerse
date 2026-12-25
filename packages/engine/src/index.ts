@@ -13,16 +13,27 @@ export {
 } from './assets/resolver';
 
 export {
+  createButtercreamMaterial,
+  createDripGanacheMaterial,
+  createGoldMaterial,
   createInvertedHullOutlineMaterial,
   createManagedMaterial,
+  createOakMaterial,
+  createPearlMaterial,
+  createPipingMaterial,
+  createPorcelainMaterial,
+  createSatinRibbonMaterial,
+  createShadowCatcherMaterial,
   createSharedOutlineMaterial,
   createSharedSceneUniforms,
   createVertexColoredToonMaterial,
+  type ButtercreamParams,
   type ManagedMaterialKind,
   type ManagedMaterialOptions,
   type OutlineMaterialMeta,
   type PaletteRole,
   type SharedSceneUniformsHandle,
+  type StudioButtercreamHandle,
   type ToonMaterialMeta,
 } from './materials/index';
 
