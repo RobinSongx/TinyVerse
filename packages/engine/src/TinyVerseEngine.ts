@@ -6,10 +6,12 @@ import {
   type AttachmentSpec,
   type BackendKind,
   type CameraPresetId,
+  type InscriptionSpec,
   type MoodId,
   type PaletteSpec,
   type SignboardSpec,
   type SurfaceDescriptor,
+  type TierShape,
   type TinySceneSpec,
   type WeatherId,
 } from '@tinyverse/schema';
@@ -28,14 +30,17 @@ import {
 } from './cutout/index';
 import { buildContainer, type ContainerMetrics, type ResolvedSurfaceMaps } from './geometry/containers';
 import { extractGlbSlots } from './geometry/glbSlots';
+import { createInscriptionHandle, type InscriptionHandle } from './geometry/inscription';
 import { buildPlinth } from './geometry/plinth';
 import { bakeStaticSubtree, captureLocalTargetBoxes } from './geometry/staticBatcher';
+import { getTierByTopIndex, type TierLayout } from './geometry/tiers';
 import {
   createManagedMaterial,
   createSharedOutlineMaterial,
   createSharedSceneUniforms,
   type PaletteRole,
   type SharedSceneUniformsHandle,
+  type StudioButtercreamHandle,
 } from './materials/index';
 import {
   BASE_FRUSTUM_HALF,
@@ -76,7 +81,27 @@ const BASE_OUTLINE_WIDTH = 0.0095;
 const MOOD_TRANSITION_SEC = 0.6;
 const WEATHER_TRANSITION_SEC = 0.8;
 const PRESET_TRANSITION_SEC = 0.4;
+const DEFAULT_BUTTERCREAM_ROUGHNESS = 0.76;
+const DEFAULT_BUTTERCREAM_SHEEN = 0.26;
 const DEFAULT_TARGET = new THREE.Vector3(0, 0.27, 0);
+
+function resolveActiveInscription(spec: TinySceneSpec): InscriptionSpec | undefined {
+  const dedicated = spec.surfaces?.inscription?.inscription;
+  if (dedicated) return dedicated;
+  for (const surface of Object.values(spec.surfaces ?? {})) {
+    if (surface?.inscription) return surface.inscription;
+  }
+  return undefined;
+}
+
+function resolveInscriptionTierShape(
+  layout: TierLayout,
+  inscription: InscriptionSpec,
+): TierShape {
+  if (layout.tiers.length === 0) return 'round';
+  const topIndex = inscription.placement === 'top' ? 0 : layout.tiers.length - 1;
+  return getTierByTopIndex(layout, topIndex).shape;
+}
 
 function shortestAngleDelta(fromRad: number, toRad: number): number {
   let diff = (toRad - fromRad) % (Math.PI * 2);
@@ -247,6 +272,9 @@ export interface MountedSceneRecord {
   hoverAmount: number;
   customSlots: Record<string, THREE.Matrix4>;
   surfaceDescriptors: SurfaceDescriptor[];
+  tierLayout: TierLayout | null;
+  buttercreamHandles: StudioButtercreamHandle[];
+  inscriptionHandle: InscriptionHandle | null;
 }
 
 export interface AddonLifecycleHooks {
@@ -934,6 +962,17 @@ export function createTinyVerseEngine(
     item.textureUris = [];
   };
 
+  const releaseRecordHandles = (item: MountedSceneRecord): void => {
+    if (item.inscriptionHandle) {
+      item.inscriptionHandle.dispose();
+      item.inscriptionHandle = null;
+    }
+    for (const handle of item.buttercreamHandles) {
+      handle.dispose();
+    }
+    item.buttercreamHandles = [];
+  };
+
   const clearMounted = (): void => {
     presetAnim = null;
     for (const hook of [...addonHooksList]) {
@@ -941,6 +980,7 @@ export function createTinyVerseEngine(
     }
     for (const item of mounted) {
       worldGroup.remove(item.root);
+      releaseRecordHandles(item);
       disposeObjectTree(item.root);
       releaseItemTextures(item);
       for (const att of item.attachmentsById.values()) {
@@ -1149,6 +1189,21 @@ export function createTinyVerseEngine(
     const containerRes = buildContainer(spec, surfaceMaps, { uniforms, outlineMat });
     const containerGroup = containerRes.group;
     const metrics = containerRes.metrics;
+    const tierLayout = containerRes.tierLayout ?? null;
+    const buttercreamHandles = containerRes.buttercreamHandles ?? [];
+    let inscriptionHandle: InscriptionHandle | null = null;
+    if (tierLayout && tierLayout.tiers.length > 0) {
+      inscriptionHandle = createInscriptionHandle();
+      const initialInscription = resolveActiveInscription(spec);
+      if (initialInscription) {
+        inscriptionHandle.update(
+          initialInscription,
+          tierLayout,
+          resolveInscriptionTierShape(tierLayout, initialInscription),
+        );
+      }
+      containerGroup.add(inscriptionHandle.group);
+    }
     contentGroup.add(containerGroup);
 
     const customSlots = extractGlbSlots(containerGroup).slots;
@@ -1225,6 +1280,8 @@ export function createTinyVerseEngine(
           for (const uri of prevRec.textureUris) assetResolver.releaseTexture(uri);
         }
         attachmentsById.clear();
+        inscriptionHandle?.dispose();
+        for (const handle of buttercreamHandles) handle.dispose();
         disposeObjectTree(root);
         for (const tex of ownedTextures) tex.dispose();
         for (const uri of textureUris) assetResolver.releaseTexture(uri);
@@ -1308,6 +1365,9 @@ export function createTinyVerseEngine(
       hoverAmount: 0,
       customSlots,
       surfaceDescriptors: (metrics.surfaceDescriptors ?? []).map((desc) => ({ ...desc })),
+      tierLayout,
+      buttercreamHandles,
+      inscriptionHandle,
     };
     mounted.push(record);
     if (!opts.deferPickSync) {
@@ -1477,45 +1537,73 @@ export function createTinyVerseEngine(
     if (
       prevSpec.container.shape === 'parametric_tiers' &&
       nextSpec.container.shape === 'parametric_tiers' &&
-      !deepEqual(prevSpec.container, nextSpec.container)
+      (paletteChanged || !deepEqual(prevSpec.container, nextSpec.container))
     ) {
-      anyContainerChanged = true;
-      for (let i = 0; i < nextSpec.container.tiers.length; i++) {
-        const prevTier = prevSpec.container.tiers[i];
-        const nextTier = nextSpec.container.tiers[i];
-        if (prevTier.color === nextTier.color) continue;
-        const tierMesh = item.containerGroup.getObjectByName(`container_tier_${i}`);
-        if (!(tierMesh instanceof THREE.Mesh)) continue;
-        const mat = tierMesh.material as THREE.Material;
-        const toonSpec = mat.userData?.toonSpec as
-          | {
-              color: string;
-              preserveMapBrightness: number;
-              receiveSnow: boolean;
-              hasMap: boolean;
-              transparent: boolean;
-              opacity: number;
-              alphaTest: number;
-              side: THREE.Side;
-              depthWrite: boolean;
-            }
-          | undefined;
-        if (toonSpec && !toonSpec.hasMap) {
-          const nextMat = createManagedMaterial({
-            kind: 'toon',
-            color: nextTier.color ?? nextSpec.palette.primary,
-            uniforms,
-            preserveMapBrightness: toonSpec.preserveMapBrightness,
-            receiveSnow: toonSpec.receiveSnow,
-            transparent: toonSpec.transparent,
-            opacity: toonSpec.opacity,
-            alphaTest: toonSpec.alphaTest,
-            side: toonSpec.side,
-            depthWrite: toonSpec.depthWrite,
-            paletteRole: nextTier.color ? undefined : 'primary',
+      anyContainerChanged = !deepEqual(prevSpec.container, nextSpec.container);
+      if (item.buttercreamHandles.length > 0 && item.tierLayout) {
+        for (
+          let i = 0;
+          i < Math.min(nextSpec.container.tiers.length, item.buttercreamHandles.length);
+          i += 1
+        ) {
+          const prevTier = prevSpec.container.tiers[i];
+          const nextTier = nextSpec.container.tiers[i];
+          const layoutTier = item.tierLayout.tiers[i];
+          layoutTier.spec = nextTier;
+          const roughnessChanged = prevTier?.roughness !== nextTier.roughness;
+          const sheenChanged = prevTier?.sheen !== nextTier.sheen;
+          item.buttercreamHandles[i].update({
+            primaryColor: nextTier.color ?? nextSpec.palette.primary,
+            secondaryColor: nextTier.secondaryColor ?? nextSpec.palette.secondary,
+            gradientEnabled: Boolean(nextTier.gradient),
+            ...(roughnessChanged || nextTier.roughness !== undefined
+              ? { roughness: nextTier.roughness ?? DEFAULT_BUTTERCREAM_ROUGHNESS }
+              : {}),
+            ...(sheenChanged || nextTier.sheen !== undefined
+              ? { sheen: nextTier.sheen ?? DEFAULT_BUTTERCREAM_SHEEN }
+              : {}),
+            minY: layoutTier.baseY,
+            maxY: layoutTier.topY,
           });
-          tierMesh.material = nextMat;
-          mat.dispose();
+        }
+      } else if (anyContainerChanged) {
+        for (let i = 0; i < nextSpec.container.tiers.length; i++) {
+          const prevTier = prevSpec.container.tiers[i];
+          const nextTier = nextSpec.container.tiers[i];
+          if (prevTier.color === nextTier.color) continue;
+          const tierMesh = item.containerGroup.getObjectByName(`container_tier_${i}`);
+          if (!(tierMesh instanceof THREE.Mesh)) continue;
+          const mat = tierMesh.material as THREE.Material;
+          const toonSpec = mat.userData?.toonSpec as
+            | {
+                color: string;
+                preserveMapBrightness: number;
+                receiveSnow: boolean;
+                hasMap: boolean;
+                transparent: boolean;
+                opacity: number;
+                alphaTest: number;
+                side: THREE.Side;
+                depthWrite: boolean;
+              }
+            | undefined;
+          if (toonSpec && !toonSpec.hasMap) {
+            const nextMat = createManagedMaterial({
+              kind: 'toon',
+              color: nextTier.color ?? nextSpec.palette.primary,
+              uniforms,
+              preserveMapBrightness: toonSpec.preserveMapBrightness,
+              receiveSnow: toonSpec.receiveSnow,
+              transparent: toonSpec.transparent,
+              opacity: toonSpec.opacity,
+              alphaTest: toonSpec.alphaTest,
+              side: toonSpec.side,
+              depthWrite: toonSpec.depthWrite,
+              paletteRole: nextTier.color ? undefined : 'primary',
+            });
+            tierMesh.material = nextMat;
+            mat.dispose();
+          }
         }
       }
     }
@@ -1541,7 +1629,31 @@ export function createTinyVerseEngine(
       }
     }
 
-    if (envChanged || paletteChanged || anyTextChanged || anyContainerChanged) {
+    let anyInscriptionChanged = false;
+    if (item.inscriptionHandle && item.tierLayout) {
+      const prevInscription = resolveActiveInscription(prevSpec);
+      const nextInscription = resolveActiveInscription(nextSpec);
+      if (!deepEqual(prevInscription, nextInscription)) {
+        anyInscriptionChanged = true;
+        if (nextInscription) {
+          item.inscriptionHandle.update(
+            nextInscription,
+            item.tierLayout,
+            resolveInscriptionTierShape(item.tierLayout, nextInscription),
+          );
+        } else {
+          item.inscriptionHandle.dispose();
+        }
+      }
+    }
+
+    if (
+      envChanged ||
+      paletteChanged ||
+      anyTextChanged ||
+      anyInscriptionChanged ||
+      anyContainerChanged
+    ) {
       uniformUpdates += 1;
     }
   };
@@ -1700,10 +1812,16 @@ export function createTinyVerseEngine(
     }
 
     const prevSpec = active?.spec ?? null;
-    const dirty = classifySpecDiff(prevSpec, nextSpec, {
-      liveTierPbr: false,
-      liveInscription: false,
-    });
+    const dirty = classifySpecDiff(
+      prevSpec,
+      nextSpec,
+      active
+        ? {
+            liveTierPbr: active.buttercreamHandles.length > 0,
+            liveInscription: Boolean(active.inscriptionHandle),
+          }
+        : {},
+    );
 
     if (dirty === 'none') {
       return 'none';
@@ -1814,6 +1932,7 @@ export function createTinyVerseEngine(
         mounted.push(replacement);
       }
       worldGroup.remove(active.root);
+      releaseRecordHandles(active);
       disposeObjectTree(active.root);
       releaseItemTextures(active);
       for (const att of active.attachmentsById.values()) {
@@ -2160,6 +2279,7 @@ export function createTinyVerseEngine(
     emit,
     disposeObjectTree,
     releaseRecordTextures: (item) => {
+      releaseRecordHandles(item);
       releaseItemTextures(item);
       for (const att of item.attachmentsById.values()) {
         for (const uri of att.textureUris) {

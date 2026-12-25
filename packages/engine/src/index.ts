@@ -41,10 +41,31 @@ export { computeSmoothNormals } from './geometry/smoothNormals';
 export { attachOutline } from './geometry/outline';
 export {
   buildContainer,
+  type BuildContainerResult,
   type ContainerMetrics,
   type GeometryBuildContext,
   type ResolvedSurfaceMaps,
 } from './geometry/containers';
+export {
+  TIER_CM_TO_WORLD,
+  buildParametricTiers,
+  computeTierLayout,
+  createHeartShape,
+  getTierByTopIndex,
+  sampleTierPerimeter,
+  type ParametricTiersBuildResult,
+  type PerimeterSample,
+  type TierLayout,
+  type TierMetric,
+} from './geometry/tiers';
+export {
+  createInscriptionHandle,
+  wrapInscriptionLines,
+  type InscriptionCanvasContext2DLike,
+  type InscriptionCanvasLike,
+  type InscriptionHandle,
+  type InscriptionHandleOptions,
+} from './geometry/inscription';
 export { buildPlinth, type PlinthBuildOptions } from './geometry/plinth';
 export { extractGlbSlots, type GlbSlotExtraction } from './geometry/glbSlots';
 export {

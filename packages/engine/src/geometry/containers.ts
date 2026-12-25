@@ -3,8 +3,10 @@ import type { RoundedBoxContainerSpec, SurfaceDescriptor, TinySceneSpec } from '
 import {
   createManagedMaterial,
   type SharedSceneUniformsHandle,
+  type StudioButtercreamHandle,
 } from '../materials/index';
 import { attachOutline } from './outline';
+import { buildParametricTiers, type TierLayout } from './tiers';
 
 export interface ResolvedSurfaceMaps {
   wrap?: THREE.Texture | null;
@@ -382,14 +384,22 @@ function buildRoundedBoxDecorations(
   return deco;
 }
 
+export interface BuildContainerResult {
+  group: THREE.Group;
+  metrics: ContainerMetrics;
+  tierLayout?: TierLayout;
+  buttercreamHandles?: StudioButtercreamHandle[];
+}
+
 /**
- * Builds the primary scene container geometry (`frustum` or true beveled `rounded_box`).
+ * Builds the primary scene container geometry (`frustum`, true beveled `rounded_box`,
+ * `parametric_tiers`, or `custom_glb` stub).
  */
 export function buildContainer(
   spec: TinySceneSpec,
   textures: ResolvedSurfaceMaps,
   ctx: GeometryBuildContext,
-): { group: THREE.Group; metrics: ContainerMetrics } {
+): BuildContainerResult {
   const group = new THREE.Group();
   group.name = 'container';
 
@@ -456,56 +466,12 @@ export function buildContainer(
   }
 
   if (spec.container.shape === 'parametric_tiers') {
-    const tiers = spec.container.tiers;
-    const surfaceDescriptors: SurfaceDescriptor[] = [];
-    let cursorY = 0;
-    let maxR = 0;
-    let topR = 0;
-    for (let i = 0; i < tiers.length; i++) {
-      const tier = tiers[i];
-      maxR = Math.max(maxR, tier.radius);
-      topR = tier.radius;
-      const tierGeo = new THREE.CylinderGeometry(tier.radius, tier.radius, tier.height, 36);
-      const tierMat = createManagedMaterial({
-        kind: 'toon',
-        color: tier.color ?? spec.palette.primary,
-        uniforms: ctx.uniforms,
-        paletteRole: tier.color ? undefined : 'primary',
-      });
-      const tierMesh = new THREE.Mesh(tierGeo, tierMat);
-      tierMesh.name = `container_tier_${i}`;
-      tierMesh.position.y = cursorY + tier.height * 0.5;
-      attachOutline(tierMesh, ctx.outlineMat);
-      group.add(tierMesh);
-      cursorY += tier.height;
-
-      const tierIndexFromTop = tiers.length - 1 - i;
-      const upper = tierIndexFromTop > 0 ? tiers[i + 1] : undefined;
-      surfaceDescriptors.push({
-        surfaceId: `tier_${tierIndexFromTop}`,
-        shape: tier.shape ?? 'round',
-        centerY: cursorY,
-        radiusX: tier.radius,
-        radiusZ: tier.radius,
-        ...(upper
-          ? {
-              innerExcludeRadius: upper.radius,
-              innerExcludeShape: upper.shape ?? 'round',
-            }
-          : {}),
-      });
-    }
+    const built = buildParametricTiers(spec, ctx);
     return {
-      group,
-      metrics: {
-        topY: cursorY,
-        topRadius: topR,
-        bottomRadius: maxR,
-        height: cursorY,
-        width: maxR * 2,
-        depth: maxR * 2,
-        surfaceDescriptors,
-      },
+      group: built.group,
+      metrics: built.metrics,
+      tierLayout: built.layout,
+      buttercreamHandles: built.buttercreamHandles,
     };
   }
 
