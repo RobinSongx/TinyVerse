@@ -575,6 +575,9 @@ export function createStreetAddon(): StreetAddon {
         host.registerControlsBridge({
           getAutoRotate: () => interactions.controls.autoRotate,
           setAutoRotate: (enabled) => interactions.setAutoRotate(enabled),
+          setEnabled: (enabled) => {
+            interactions.controls.enabled = enabled;
+          },
           syncAfterTeleport: () => interactions.syncAfterCameraTeleport(),
           getTarget: () => interactions.controls.target,
           setTarget: (x, y, z) => {

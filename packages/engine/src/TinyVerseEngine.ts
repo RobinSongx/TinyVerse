@@ -291,6 +291,7 @@ export interface AddonLifecycleHooks {
 export interface CameraControlsBridge {
   getAutoRotate(): boolean;
   setAutoRotate(enabled: boolean): void;
+  setEnabled?(enabled: boolean): void;
   syncAfterTeleport(): void;
   getTarget(): THREE.Vector3;
   setTarget(x: number, y: number, z: number): void;
@@ -383,6 +384,7 @@ export interface EngineAddonHost {
   setWindSpeed(kmh: number, immediate?: boolean): void;
   syncPickTargets(): void;
   registerControlsBridge(bridge: CameraControlsBridge | null): void;
+  setControlsEnabled?(enabled: boolean): void;
   registerPickSync(syncFn: (() => void) | null): void;
   registerAddonHooks(hooks: AddonLifecycleHooks | null): () => void;
   emit<K extends keyof EngineEventMap>(event: K, payload: EngineEventMap[K]): void;
@@ -2377,6 +2379,9 @@ export function createTinyVerseEngine(
     },
     registerControlsBridge: (bridge) => {
       controlsBridge = bridge;
+    },
+    setControlsEnabled: (enabled) => {
+      controlsBridge?.setEnabled?.(enabled);
     },
     registerPickSync: (syncFn) => {
       pickSyncFn = syncFn;
