@@ -685,7 +685,11 @@ export function App(): ReactElement {
       commitMood(nextSpec.environment.mood);
       commitWeather(nextSpec.environment.weather ?? 'clear');
       commitWindSpeed(nextSpec.environment.windSpeedKmh ?? 0);
-      pushHistory(nextSpec);
+      if (wasStreetOverview) {
+        resetHistory(nextSpec);
+      } else {
+        pushHistory(nextSpec);
+      }
 
       if (
         selectedAttachmentIdRef.current &&
@@ -727,6 +731,7 @@ export function App(): ReactElement {
       commitWindSpeed,
       editorAddon,
       pushHistory,
+      resetHistory,
       syncEditorDragState,
     ],
   );

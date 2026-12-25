@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactElement } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import type {
   AttachmentSpec,
   InscriptionSpec,
@@ -24,6 +24,7 @@ import {
   getKitPartCatalog,
   matchCakeTierPresetId,
   parseAndValidateSpecJson,
+  resolveInscriptionDraft,
   type AttachmentEditPatch,
   type CakePatch,
   type CakePipingId,
@@ -170,6 +171,17 @@ export function InspectorPanel({
     color: '#3A2B28',
     fontStyle: 'handwritten',
   };
+  const inscriptionSpecText = inscription.text;
+  const [inscriptionDraft, setInscriptionDraft] = useState(inscriptionSpecText);
+  const prevSpecIdRef = useRef(spec.id);
+
+  useEffect(() => {
+    const specChanged = prevSpecIdRef.current !== spec.id;
+    prevSpecIdRef.current = spec.id;
+    setInscriptionDraft((current) =>
+      resolveInscriptionDraft(current, inscriptionSpecText, specChanged),
+    );
+  }, [spec.id, inscriptionSpecText]);
 
   const activeStudioPreset =
     (spec.environment.studioLightPreset as StudioLightPresetId | undefined) ?? 'patisserie_warm';
@@ -460,12 +472,15 @@ export function InspectorPanel({
                       maxLength={24}
                       placeholder="Happy Birthday"
                       disabled={inStreetOverview}
-                      value={inscription.text}
-                      onChange={(e) =>
+                      value={inscriptionDraft}
+                      onChange={(e) => {
+                        const nextValue = e.target.value;
+                        setInscriptionDraft(nextValue);
                         onPatchCake({
-                          inscription: { ...inscription, text: e.target.value },
-                        })
-                      }
+                          inscription: { ...inscription, text: nextValue },
+                        });
+                      }}
+                      onBlur={() => setInscriptionDraft(inscriptionSpecText)}
                     />
                   </div>
                   <div className="pill-grid cols-2">
@@ -770,7 +785,7 @@ export function InspectorPanel({
                   ) : null}
                   {selectedAttachment.anchor.mode === 'surface' ? (
                     <p className="field-hint">
-                      Drag directly on the cake surface in the 3D viewport to reposition.
+                      Drag directly on the surface in the 3D viewport to reposition.
                     </p>
                   ) : null}
                 </div>

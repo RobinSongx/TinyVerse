@@ -238,6 +238,21 @@ export function resolveKitSymbol(kitId: string): string {
   return 'customKit';
 }
 
+/**
+ * Reconciles the local inscription text input draft with sanitized spec text so trailing
+ * spaces are preserved while typing multi-word inscriptions, while Undo/Redo, sanitization,
+ * and preset switches still resync the input cleanly.
+ */
+export function resolveInscriptionDraft(
+  currentDraft: string,
+  nextSpecText: string,
+  specChanged: boolean,
+): string {
+  if (specChanged) return nextSpecText;
+  if (nextSpecText !== currentDraft.trim()) return nextSpecText;
+  return currentDraft;
+}
+
 const DEFAULT_SIGNBOARD: SignboardSpec = {
   title: 'MINI SHOP',
   subtitle: '',

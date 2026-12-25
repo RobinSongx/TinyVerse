@@ -31,6 +31,7 @@ import {
   parseAndValidateSpecJson,
   pushHistoryIfChanged,
   removeAttachmentFromSpec,
+  resolveInscriptionDraft,
   resolveKitSymbol,
   returnToStreetOverview,
   updateAttachmentInSpec,
@@ -450,6 +451,54 @@ describe('TinyVerse Studio model helpers', () => {
     const drinkAdded = addAttachmentToSpec(drinkBase, 'potted_plant');
     expect(drinkAdded.warnings).toEqual([]);
     expect(drinkAdded.addedId).toBeTruthy();
+  });
+
+  it('preserves trailing spaces mid-typing in cake inscription draft and resyncs on Undo/preset switch', () => {
+    const cakeBase = getStudioPresets('cake')[0].spec;
+    let draft = '';
+    let spec = cakeBase;
+
+    const typeStep = (nextInput: string) => {
+      draft = nextInput;
+      const patched = applyCakePatch(spec, {
+        inscription: {
+          text: nextInput,
+          placement: 'top',
+          fontStyle: 'handwritten',
+          color: '#3A2B28',
+        },
+      });
+      expect(patched.warnings).toEqual([]);
+      spec = patched.spec;
+      const specText = spec.surfaces.inscription?.inscription?.text ?? '';
+      draft = resolveInscriptionDraft(draft, specText, false);
+      return { draft, specText };
+    };
+
+    expect(typeStep('Happy')).toEqual({ draft: 'Happy', specText: 'Happy' });
+    // Trailing space must stay in the draft even though validateSpec trims stored text to "Happy"
+    expect(typeStep('Happy ')).toEqual({ draft: 'Happy ', specText: 'Happy' });
+    expect(typeStep('Happy B')).toEqual({ draft: 'Happy B', specText: 'Happy B' });
+    expect(typeStep('Happy Birthday')).toEqual({
+      draft: 'Happy Birthday',
+      specText: 'Happy Birthday',
+    });
+
+    // Undo restores earlier trimmed specText -> draft resyncs cleanly
+    expect(resolveInscriptionDraft('Happy Birthday', 'Happy', false)).toBe('Happy');
+
+    // Switching presets forces draft reset even if trimmed text matched
+    expect(resolveInscriptionDraft('Happy ', 'Happy', true)).toBe('Happy');
+    expect(resolveInscriptionDraft('Happy ', '', true)).toBe('');
+
+    // Sanitizer truncation/collapse differs from draft.trim() -> draft reflects sanitized text
+    expect(
+      resolveInscriptionDraft(
+        'One Two Three Four Five Six Seven',
+        'One Two Three Four Five',
+        false,
+      ),
+    ).toBe('One Two Three Four Five');
   });
 
   it('preserves all fields across rapid sequential edits on live studio state', () => {
