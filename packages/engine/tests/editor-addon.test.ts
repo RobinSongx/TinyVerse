@@ -1236,4 +1236,71 @@ describe('createEditorAddon pointer interactions, billboard picking, gizmo, coex
 
     engine.dispose();
   });
+
+  it('keeps slot-anchored attachments selectable on tap without dragging them onto container top', async () => {
+    const fake = makeFakeCanvas(800, 600);
+    const renderer = makeFakeRenderer();
+    const engine = createTinyVerseEngine(fake.canvas, { rendererFactory: () => renderer });
+
+    let hostRef: EngineAddonHost | null = null;
+    engine.useAddon({
+      id: 'slot-probe',
+      attach(host) {
+        hostRef = host;
+        return {};
+      },
+    });
+
+    const selectedLog: Array<string | null> = [];
+    const dragLog: Array<{ id: string; surfaceId: string; uv: [number, number] }> = [];
+    const commitLog: Array<{ id: string; surfaceId: string; uv: [number, number] }> = [];
+    const editor = createEditorAddon({
+      initialDragEnabled: true,
+      onSelectAttachment: (id) => selectedLog.push(id),
+      onDragAttachment: (id, surfaceId, uv) => dragLog.push({ id, surfaceId, uv }),
+      onCommitAttachmentDrag: (id, surfaceId, uv) => commitLog.push({ id, surfaceId, uv }),
+    });
+    engine.useAddon(editor);
+
+    await engine.init();
+    const drinkSpec = makeSimpleDrinkSpec('slot-drink');
+    await engine.loadSpec(drinkSpec, { animateEntrance: false });
+    expect(hostRef!.getSurfaceDescriptors('slot-drink').length).toBeGreaterThan(0);
+
+    let controlsEnabled = true;
+    hostRef!.registerControlsBridge({
+      getAutoRotate: () => false,
+      setAutoRotate: () => {},
+      setEnabled: (enabled) => {
+        controlsEnabled = enabled;
+      },
+      syncAfterTeleport: () => {},
+      getTarget: () => new THREE.Vector3(0, 0.2, 0),
+      setTarget: () => {},
+    });
+
+    const record = hostRef!.getMounted()[0];
+    const slotAtt = record.attachmentsById.get('slot-drink-att')!;
+    record.root.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(slotAtt.node);
+    const hitScreen = projectToScreen(box.getCenter(new THREE.Vector3()), hostRef!.camera, 800, 600);
+
+    // 1. Short tap selects slot-anchored attachment
+    fake.dispatch('pointerdown', { pointerId: 1, clientX: hitScreen.x, clientY: hitScreen.y });
+    expect(controlsEnabled).toBe(true);
+    fake.dispatch('pointerup', { pointerId: 1, clientX: hitScreen.x + 1, clientY: hitScreen.y });
+    expect(selectedLog).toEqual(['slot-drink-att']);
+
+    // 2. Dragging past threshold must NOT drag or commit onto descriptors[0] ('top')
+    fake.dispatch('pointerdown', { pointerId: 2, clientX: hitScreen.x, clientY: hitScreen.y });
+    expect(controlsEnabled).toBe(true);
+    fake.dispatch('pointermove', { pointerId: 2, clientX: hitScreen.x + 40, clientY: hitScreen.y - 25 });
+    fake.dispatch('pointerup', { pointerId: 2, clientX: hitScreen.x + 40, clientY: hitScreen.y - 25 });
+    expect(dragLog).toEqual([]);
+    expect(commitLog).toEqual([]);
+    expect(controlsEnabled).toBe(true);
+
+    editor.dispose();
+    engine.dispose();
+  });
 });

@@ -602,4 +602,78 @@ describe('@tinyverse/engine/styles/studio', () => {
 
     engine.dispose();
   });
+
+  it('provides mood-responsive lightweight lights in toon mode for PBR meshes and disposes them on style switch and engine dispose', async () => {
+    const canvas = makeFakeCanvas();
+    const renderer = makeFakeRenderer();
+    const engine = createTinyVerseEngine(canvas, {
+      rendererFactory: () => renderer,
+      styles: [createStudioStyle()],
+    });
+
+    let hostRef: EngineAddonHost | null = null;
+    engine.useAddon({
+      id: 'toon-light-probe',
+      attach(host) {
+        hostRef = host;
+        return {};
+      },
+    });
+    await engine.init();
+
+    const collectLights = (root: THREE.Object3D): THREE.Light[] => {
+      const lights: THREE.Light[] = [];
+      root.traverse((obj) => {
+        if (obj instanceof THREE.Light) lights.push(obj);
+      });
+      return lights;
+    };
+
+    // Start in studio mode with a cake (parametric_tiers) spec
+    const cakeSpec = makeSpec({ style: 'studio' });
+    await engine.loadSpec(cakeSpec, { animateEntrance: false });
+    expect(collectLights(hostRef!.scene).length).toBeGreaterThanOrEqual(2);
+
+    // Switch cake from studio -> toon
+    await engine.loadSpec({ ...cakeSpec, style: 'toon' }, { animateEntrance: false });
+    const toonLights = collectLights(hostRef!.scene);
+    const hemi = toonLights.find((l): l is THREE.HemisphereLight => l instanceof THREE.HemisphereLight);
+    const dir = toonLights.find((l): l is THREE.DirectionalLight => l instanceof THREE.DirectionalLight);
+    expect(hemi).toBeDefined();
+    expect(dir).toBeDefined();
+    expect(dir!.castShadow).toBe(false);
+
+    const dayDirHex = `#${dir!.color.getHexString()}`.toUpperCase();
+    const dayDirIntensity = dir!.intensity;
+    expect(dayDirHex).toBe('#FFF7E8');
+
+    // Switching mood updates toon light color & intensity immediately
+    engine.setMood('night', true);
+    const nightDirHex = `#${dir!.color.getHexString()}`.toUpperCase();
+    expect(nightDirHex).toBe('#9BB8FF');
+    expect(dir!.intensity).toBeLessThan(dayDirIntensity);
+
+    // Spy dispose before switching back to studio
+    const hemiDispose = vi.spyOn(hemi!, 'dispose');
+    const dirDispose = vi.spyOn(dir!, 'dispose');
+    await engine.loadSpec({ ...cakeSpec, style: 'studio' }, { animateEntrance: false });
+    expect(hemiDispose).toHaveBeenCalledTimes(1);
+    expect(dirDispose).toHaveBeenCalledTimes(1);
+    expect(hostRef!.scene.getObjectByName('toon-hemi-light')).toBeUndefined();
+    expect(hostRef!.scene.getObjectByName('toon-key-light')).toBeUndefined();
+
+    // Switch back to toon and dispose engine -> cleans up and disposes lights
+    await engine.loadSpec({ ...cakeSpec, style: 'toon' }, { animateEntrance: false });
+    const toonLights2 = collectLights(hostRef!.scene);
+    const hemi2 = toonLights2.find((l): l is THREE.HemisphereLight => l instanceof THREE.HemisphereLight)!;
+    const dir2 = toonLights2.find((l): l is THREE.DirectionalLight => l instanceof THREE.DirectionalLight)!;
+    const hemiDispose2 = vi.spyOn(hemi2, 'dispose');
+    const dirDispose2 = vi.spyOn(dir2, 'dispose');
+
+    engine.dispose();
+    expect(hemiDispose2).toHaveBeenCalledTimes(1);
+    expect(dirDispose2).toHaveBeenCalledTimes(1);
+    expect(hostRef!.scene.getObjectByName('toon-hemi-light')).toBeUndefined();
+    expect(hostRef!.scene.getObjectByName('toon-key-light')).toBeUndefined();
+  });
 });

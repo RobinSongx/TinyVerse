@@ -294,13 +294,22 @@ export function bakeStaticSubtree(
   let discoveredUniforms: SharedSceneUniformsHandle | undefined = options.uniforms;
 
   const opaqueToonChunks: IndexedChunk[] = [];
+  let opaqueToonCastShadow = false;
+  let opaqueToonReceiveShadow = false;
   const outlineBuckets = new Map<
     string,
     { inkHex: string; usesSharedUniforms: boolean; chunks: IndexedChunk[] }
   >();
   const texturedBuckets = new Map<
     string,
-    { material: THREE.Material; chunks: IndexedChunk[]; sourceMeshes: THREE.Mesh[]; forceEmit: boolean }
+    {
+      material: THREE.Material;
+      chunks: IndexedChunk[];
+      sourceMeshes: THREE.Mesh[];
+      forceEmit: boolean;
+      castShadow: boolean;
+      receiveShadow: boolean;
+    }
   >();
   const groupBuckets = new Map<
     string,
@@ -311,6 +320,8 @@ export function bakeStaticSubtree(
       hasNormals: boolean;
       hasUvs: boolean;
       disableRaycast: boolean;
+      castShadow: boolean;
+      receiveShadow: boolean;
     }
   >();
 
@@ -389,6 +400,10 @@ export function bakeStaticSubtree(
               }
 
               if (allSupported) {
+                if (stagedOpaque.length > 0) {
+                  opaqueToonCastShadow ||= node.castShadow;
+                  opaqueToonReceiveShadow ||= node.receiveShadow;
+                }
                 for (const c of stagedOpaque) opaqueToonChunks.push(c);
                 for (const st of stagedTextured) {
                   let bucket = texturedBuckets.get(st.key);
@@ -398,10 +413,14 @@ export function bakeStaticSubtree(
                       chunks: [],
                       sourceMeshes: [],
                       forceEmit: true,
+                      castShadow: false,
+                      receiveShadow: false,
                     };
                     texturedBuckets.set(st.key, bucket);
                   }
                   bucket.forceEmit = true;
+                  bucket.castShadow ||= node.castShadow;
+                  bucket.receiveShadow ||= node.receiveShadow;
                   bucket.chunks.push(st.chunk);
                 }
                 toRemove.add(node);
@@ -451,6 +470,8 @@ export function bakeStaticSubtree(
               });
               if (chunk) {
                 opaqueToonChunks.push(chunk);
+                opaqueToonCastShadow ||= node.castShadow;
+                opaqueToonReceiveShadow ||= node.receiveShadow;
                 toRemove.add(node);
               }
             } else if (toonMeta && isBatchableTexturedToon(toonMeta)) {
@@ -462,9 +483,18 @@ export function bakeStaticSubtree(
                 const key = `${toonMeta.map!.uuid}|${toonMeta.color}|${toonMeta.preserveMapBrightness}|${toonMeta.receiveSnow}|${toonMeta.alphaTest}|${toonMeta.side}`;
                 let bucket = texturedBuckets.get(key);
                 if (!bucket) {
-                  bucket = { material: mat, chunks: [], sourceMeshes: [], forceEmit: false };
+                  bucket = {
+                    material: mat,
+                    chunks: [],
+                    sourceMeshes: [],
+                    forceEmit: false,
+                    castShadow: false,
+                    receiveShadow: false,
+                  };
                   texturedBuckets.set(key, bucket);
                 }
+                bucket.castShadow ||= node.castShadow;
+                bucket.receiveShadow ||= node.receiveShadow;
                 bucket.chunks.push(chunk);
                 bucket.sourceMeshes.push(node);
               }
@@ -488,9 +518,13 @@ export function bakeStaticSubtree(
                     hasNormals,
                     hasUvs,
                     disableRaycast: node.raycast === NOOP_RAYCAST || batchGroup === 'contact_shadow',
+                    castShadow: false,
+                    receiveShadow: false,
                   };
                   groupBuckets.set(key, bucket);
                 }
+                bucket.castShadow ||= node.castShadow;
+                bucket.receiveShadow ||= node.receiveShadow;
                 bucket.chunks.push(chunk);
                 bucket.sourceMeshes.push(node);
               }
@@ -570,6 +604,8 @@ export function bakeStaticSubtree(
     const mat = createVertexColoredToonMaterial(sharedUniforms);
     const mesh = new THREE.Mesh(geo, mat);
     mesh.name = 'batched_opaque_toon';
+    mesh.castShadow = opaqueToonCastShadow;
+    mesh.receiveShadow = opaqueToonReceiveShadow;
     if (options.disableRaycast) mesh.raycast = NOOP_RAYCAST;
     root.add(mesh);
   }
@@ -592,6 +628,8 @@ export function bakeStaticSubtree(
     const geo = mergeChunks(bucket.chunks, { hasNormals: true, hasUvs: true });
     const mesh = new THREE.Mesh(geo, bucket.material);
     mesh.name = 'batched_textured_toon';
+    mesh.castShadow = bucket.castShadow;
+    mesh.receiveShadow = bucket.receiveShadow;
     if (options.disableRaycast) mesh.raycast = NOOP_RAYCAST;
     root.add(mesh);
   }
@@ -604,6 +642,8 @@ export function bakeStaticSubtree(
     });
     const mesh = new THREE.Mesh(geo, bucket.material);
     mesh.name = `batched_${key.split('|')[1] ?? 'group'}`;
+    mesh.castShadow = bucket.castShadow;
+    mesh.receiveShadow = bucket.receiveShadow;
     if (options.disableRaycast || bucket.disableRaycast) mesh.raycast = NOOP_RAYCAST;
     root.add(mesh);
   }

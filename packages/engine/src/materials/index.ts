@@ -126,7 +126,7 @@ export function createManagedMaterial(options: ManagedMaterialOptions): THREE.Ma
   if (kind === 'standard') {
     const mat = new THREE.MeshStandardNodeMaterial({
       color: new THREE.Color(hex),
-      map: map ?? undefined,
+      ...(map ? { map } : {}),
       roughness,
       metalness,
       transparent,

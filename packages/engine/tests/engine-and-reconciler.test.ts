@@ -1382,4 +1382,272 @@ describe('Task 5 Fix Round 1 regressions', () => {
 
     engine.dispose();
   });
+
+  it('skips default plinth on parametric_tiers and studio specs without spec.plinth while preserving plinth on drink/box dioramas', async () => {
+    const canvas = makeFakeCanvas();
+    const renderer = makeFakeRenderer();
+    const engine = createTinyVerseEngine(canvas, { rendererFactory: () => renderer });
+
+    const addonHooks = { host: null as any };
+    engine.useAddon({
+      id: 'plinth-probe',
+      attach(host) {
+        addonHooks.host = host;
+        return {};
+      },
+    });
+    await engine.init();
+
+    // 1. parametric_tiers + studio without spec.plinth -> NO plinth
+    await engine.loadSpec(
+      makeBaseSpec({
+        id: 'cake-studio',
+        kit: 'cake-kit',
+        style: 'studio',
+        container: {
+          shape: 'parametric_tiers',
+          tiers: [{ radius: 0.45, height: 0.25, shape: 'round', color: '#FFF5EB' }],
+        },
+        surfaces: {},
+        attachments: [],
+        layout: undefined,
+        topper: undefined,
+        plinth: undefined,
+      }),
+      { animateEntrance: false },
+    );
+    const cakeStudioRec = addonHooks.host.getMounted()[0];
+    expect(cakeStudioRec.root.getObjectByName('plinth')).toBeUndefined();
+    expect(cakeStudioRec.localBox.isEmpty()).toBe(false);
+    expect(cakeStudioRec.restingWorldBox.isEmpty()).toBe(false);
+
+    // 2. parametric_tiers + toon without spec.plinth -> NO plinth
+    await engine.loadSpec(
+      makeBaseSpec({
+        id: 'cake-toon',
+        kit: 'cake-kit',
+        style: 'toon',
+        container: {
+          shape: 'parametric_tiers',
+          tiers: [{ radius: 0.45, height: 0.25, shape: 'round', color: '#FFF5EB' }],
+        },
+        surfaces: {},
+        attachments: [],
+        layout: undefined,
+        topper: undefined,
+        plinth: undefined,
+      }),
+      { animateEntrance: false },
+    );
+    expect(addonHooks.host.getMounted()[0].root.getObjectByName('plinth')).toBeUndefined();
+
+    // 3. frustum + studio without spec.plinth -> NO plinth
+    await engine.loadSpec(
+      makeBaseSpec({
+        id: 'drink-studio',
+        style: 'studio',
+        plinth: undefined,
+        attachments: [],
+      }),
+      { animateEntrance: false },
+    );
+    expect(addonHooks.host.getMounted()[0].root.getObjectByName('plinth')).toBeUndefined();
+
+    // 4. frustum + toon WITH spec.plinth -> HAS plinth
+    await engine.loadSpec(
+      makeBaseSpec({
+        id: 'drink-toon',
+        style: 'toon',
+        plinth: { style: 'grass_curb', size: PLINTH_SIZE },
+        attachments: [],
+      }),
+      { animateEntrance: false },
+    );
+    expect(addonHooks.host.getMounted()[0].root.getObjectByName('plinth')).toBeDefined();
+
+    // 5. rounded_box + toon without spec.plinth -> HAS default plinth
+    await engine.loadSpec(
+      makeBaseSpec({
+        id: 'box-toon-default',
+        kit: 'box-kit',
+        style: 'toon',
+        container: {
+          shape: 'rounded_box',
+          width: 0.34,
+          depth: 0.3,
+          height: 0.36,
+          bevelRadius: 0.025,
+          lidStyle: 'flat',
+        },
+        plinth: undefined,
+        attachments: [],
+        topper: undefined,
+        layout: undefined,
+      }),
+      { animateEntrance: false },
+    );
+    expect(addonHooks.host.getMounted()[0].root.getObjectByName('plinth')).toBeDefined();
+
+    engine.dispose();
+  });
+
+  it('disposes procedural_3d partFactory registered textures once across L2 update/removal, stale-token abort, and dispose, and disposes unused L2 outlineMat', async () => {
+    const canvas = makeFakeCanvas();
+    const renderer = makeFakeRenderer();
+    const pendingRef: { resolve: ((tex: THREE.Texture | null) => void) | null } = { resolve: null };
+    let notifyPendingStarted: (() => void) | null = null;
+    const pendingStarted = new Promise<void>((resolve) => {
+      notifyPendingStarted = resolve;
+    });
+
+    const engine = createTinyVerseEngine(canvas, {
+      rendererFactory: () => renderer,
+      assetResolver: {
+        loadTexture: async (uri: string) => {
+          if (uri === 'pending-cutout') {
+            notifyPendingStarted?.();
+            return new Promise<THREE.Texture | null>((resolve) => {
+              pendingRef.resolve = resolve;
+            });
+          }
+          return null;
+        },
+        releaseTexture: () => {},
+        registerProtocol: () => {},
+        disposeAll: () => {},
+        getStats: () => ({
+          cachedEntries: 0,
+          activeRefs: 0,
+          inFlight: 0,
+          hits: 0,
+          misses: 0,
+          evictions: 0,
+          disposed: 0,
+        }),
+      },
+    });
+
+    const createdTextures: Array<{ tex: THREE.Texture; spy: ReturnType<typeof vi.spyOn> }> = [];
+    engine.getRegistries().registerKit({
+      id: 'cake-kit',
+      name: 'Cake Kit',
+      presets: [],
+      parts: {
+        textured_topper: (_att, ctx) => {
+          const tex = new THREE.DataTexture(new Uint8Array([255, 220, 180, 255]), 1, 1);
+          const spy = vi.spyOn(tex, 'dispose');
+          createdTextures.push({ tex, spy });
+          // Register twice intentionally to verify deduplication prevents double-dispose
+          ctx.registerTexture?.(tex);
+          ctx.registerTexture?.(tex);
+          const g = new THREE.Group();
+          const mesh = new THREE.Mesh(
+            new THREE.PlaneGeometry(0.1, 0.1),
+            new THREE.MeshBasicMaterial({ map: tex }),
+          );
+          g.add(mesh);
+          return g;
+        },
+      },
+    });
+
+    await engine.init();
+
+    const makeCakeWithToppers = (attachments: TinySceneSpec['attachments']): TinySceneSpec =>
+      makeBaseSpec({
+        id: 'cake-tex-test',
+        kit: 'cake-kit',
+        style: 'studio',
+        container: {
+          shape: 'parametric_tiers',
+          tiers: [{ radius: 0.45, height: 0.25, shape: 'round', color: '#FFF5EB' }],
+        },
+        surfaces: {},
+        layout: undefined,
+        topper: undefined,
+        plinth: undefined,
+        attachments,
+      });
+
+    // 1. Initial mount creates tex0
+    await engine.loadSpec(
+      makeCakeWithToppers([
+        {
+          id: 'topper-a',
+          kind: 'procedural_3d',
+          anchor: { mode: 'surface', surfaceId: 'tier_0', uv: [0.5, 0.5] },
+          source: { partId: 'textured_topper' },
+        },
+      ]),
+      { animateEntrance: false },
+    );
+    expect(createdTextures).toHaveLength(1);
+    expect(createdTextures[0].spy).toHaveBeenCalledTimes(0);
+
+    // 2. L2 update replaces topper-a (creates tex1, disposes tex0 once) and disposes unused outlineMat
+    const matDisposeSpy = vi.spyOn(THREE.MeshBasicNodeMaterial.prototype, 'dispose');
+    expect(
+      await engine.updateSpec(
+        makeCakeWithToppers([
+          {
+            id: 'topper-a',
+            kind: 'procedural_3d',
+            anchor: { mode: 'surface', surfaceId: 'tier_0', uv: [0.65, 0.5] },
+            source: { partId: 'textured_topper' },
+          },
+        ]),
+      ),
+    ).toBe('L2_ATTACHMENTS');
+    expect(createdTextures).toHaveLength(2);
+    expect(createdTextures[0].spy).toHaveBeenCalledTimes(1);
+    expect(createdTextures[1].spy).toHaveBeenCalledTimes(0);
+    // Unused outlineMat created during L2_ATTACHMENTS must have been disposed immediately
+    expect(matDisposeSpy).toHaveBeenCalledTimes(1);
+    matDisposeSpy.mockRestore();
+
+    // 3. L2 removal disposes tex1 once
+    expect(await engine.updateSpec(makeCakeWithToppers([]))).toBe('L2_ATTACHMENTS');
+    expect(createdTextures[1].spy).toHaveBeenCalledTimes(1);
+
+    // 4. Stale-token abort during L2_ATTACHMENTS disposes staged tex2 once
+    const pendingL2 = engine.updateSpec(
+      makeCakeWithToppers([
+        {
+          id: 'topper-b',
+          kind: 'procedural_3d',
+          anchor: { mode: 'surface', surfaceId: 'tier_0', uv: [0.5, 0.5] },
+          source: { partId: 'textured_topper' },
+        },
+        {
+          id: 'cutout-pending',
+          kind: 'cutout_25d',
+          anchor: { mode: 'surface', surfaceId: 'tier_0', uv: [0.3, 0.5] },
+          source: { assetUri: 'pending-cutout', grid: [1, 1], cell: [0, 0] },
+        },
+      ]),
+    );
+    await pendingStarted;
+    expect(createdTextures).toHaveLength(3);
+    const supersede = engine.loadSpec(
+      makeCakeWithToppers([
+        {
+          id: 'topper-c',
+          kind: 'procedural_3d',
+          anchor: { mode: 'surface', surfaceId: 'tier_0', uv: [0.5, 0.5] },
+          source: { partId: 'textured_topper' },
+        },
+      ]),
+      { animateEntrance: false },
+    );
+    pendingRef.resolve?.(new THREE.Texture());
+    expect(await pendingL2).toBe('none');
+    await supersede;
+    expect(createdTextures[2].spy).toHaveBeenCalledTimes(1);
+    expect(createdTextures).toHaveLength(4);
+    expect(createdTextures[3].spy).toHaveBeenCalledTimes(0);
+
+    // 5. engine.dispose() disposes tex3 exactly once
+    engine.dispose();
+    expect(createdTextures[3].spy).toHaveBeenCalledTimes(1);
+  });
 });

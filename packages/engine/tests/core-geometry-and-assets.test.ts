@@ -643,4 +643,82 @@ describe('bakeStaticSubtree', () => {
     expect(res.drawCallCount).toBe(1);
     expect(res.disposedCount).toBeGreaterThanOrEqual(220);
   });
+
+  it('preserves castShadow and receiveShadow flags on merged opaque toon, textured toon, and batchGroup meshes', () => {
+    const uniforms = createSharedSceneUniforms();
+    const outlineMat = createInvertedHullOutlineMaterial('#1F1A17', 0.01);
+    const root = new THREE.Group();
+
+    const makeBox = () => {
+      const g = new THREE.BoxGeometry(0.04, 0.04, 0.04);
+      computeSmoothNormals(g);
+      return g;
+    };
+
+    // Opaque toon bucket: OR'd across sources
+    const t1 = new THREE.Mesh(makeBox(), createManagedMaterial({ kind: 'toon', color: '#F2EAE0', uniforms }));
+    t1.castShadow = true;
+    t1.receiveShadow = false;
+    attachOutline(t1, outlineMat);
+    const outlineChild = t1.children[0] as THREE.Mesh;
+    outlineChild.castShadow = true;
+    outlineChild.receiveShadow = true;
+    const t2 = new THREE.Mesh(makeBox(), createManagedMaterial({ kind: 'toon', color: '#D9C8B4', uniforms }));
+    t2.castShadow = false;
+    t2.receiveShadow = true;
+    root.add(t1, t2);
+
+    // Textured toon bucket
+    const sharedTex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+    const texMat = createManagedMaterial({ kind: 'toon', color: '#FFFFFF', map: sharedTex, uniforms });
+    const x1 = new THREE.Mesh(makeBox(), texMat);
+    x1.castShadow = true;
+    x1.receiveShadow = false;
+    const x2 = new THREE.Mesh(makeBox(), texMat);
+    x2.castShadow = false;
+    x2.receiveShadow = false;
+    root.add(x1, x2);
+
+    // batchGroup (PBR studio piping) bucket
+    const pbrMat = createManagedMaterial({
+      kind: 'standard',
+      color: '#FFF8EE',
+      uniforms,
+      batchGroup: 'piping',
+    });
+    const p1 = new THREE.Mesh(makeBox(), pbrMat);
+    p1.castShadow = true;
+    p1.receiveShadow = true;
+    const p2 = new THREE.Mesh(makeBox(), pbrMat);
+    p2.castShadow = false;
+    p2.receiveShadow = false;
+    root.add(p1, p2);
+
+    bakeStaticSubtree(root, new Set(), { uniforms });
+
+    const opaqueMesh = root.getObjectByName('batched_opaque_toon') as THREE.Mesh;
+    const texturedMesh = root.getObjectByName('batched_textured_toon') as THREE.Mesh;
+    const pipingMesh = root.getObjectByName('batched_piping') as THREE.Mesh;
+    const outlineMesh = root.getObjectByName('batched_outline') as THREE.Mesh;
+
+    expect(opaqueMesh.castShadow).toBe(true);
+    expect(opaqueMesh.receiveShadow).toBe(true);
+    expect(texturedMesh.castShadow).toBe(true);
+    expect(texturedMesh.receiveShadow).toBe(false);
+    expect(pipingMesh.castShadow).toBe(true);
+    expect(pipingMesh.receiveShadow).toBe(true);
+    expect(outlineMesh.castShadow).toBe(false);
+    expect(outlineMesh.receiveShadow).toBe(false);
+
+    // Negative control: sources with neither flag stay false
+    const cleanRoot = new THREE.Group();
+    cleanRoot.add(
+      new THREE.Mesh(makeBox(), createManagedMaterial({ kind: 'toon', color: '#AAAAAA', uniforms })),
+      new THREE.Mesh(makeBox(), createManagedMaterial({ kind: 'toon', color: '#BBBBBB', uniforms })),
+    );
+    bakeStaticSubtree(cleanRoot, new Set(), { uniforms });
+    const cleanMerged = cleanRoot.getObjectByName('batched_opaque_toon') as THREE.Mesh;
+    expect(cleanMerged.castShadow).toBe(false);
+    expect(cleanMerged.receiveShadow).toBe(false);
+  });
 });

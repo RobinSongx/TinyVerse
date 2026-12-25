@@ -250,6 +250,7 @@ export interface MountedAttachmentRecord {
   node: THREE.Object3D;
   rig: BillboardCutoutRig | null;
   textureUris: string[];
+  ownedTextures: THREE.Texture[];
 }
 
 export interface MountedSceneRecord {
@@ -985,6 +986,18 @@ export function createTinyVerseEngine(
         weather.cloudScale,
         weather.cloudTint,
       );
+      if (styleState.light) {
+        styleState.light.color.set(combined.lightColor);
+        styleState.light.intensity = combined.lightIntensity;
+      }
+      if (styleState.ambientLight) {
+        styleState.ambientLight.color.set(combined.shadowTint);
+      }
+      if (styleState.hemiLight) {
+        styleState.hemiLight.color.set(combined.lightColor);
+        styleState.hemiLight.groundColor.set(combined.shadowTint);
+        styleState.hemiLight.intensity = 0.35 + 0.55 * combined.lightIntensity;
+      }
       if (styleState.backdrop) {
         styleState.backdrop.mesh.visible = backdropVisible;
       }
@@ -1060,7 +1073,23 @@ export function createTinyVerseEngine(
     syncStudioTurntable();
   };
 
-  const releaseItemTextures = (item: MountedSceneRecord): void => {
+  const releaseAttachmentTextures = (
+    att: MountedAttachmentRecord,
+    disposed: Set<THREE.Texture> = new Set(),
+  ): void => {
+    for (const tex of att.ownedTextures) {
+      if (disposed.has(tex)) continue;
+      disposed.add(tex);
+      tex.dispose();
+    }
+    att.ownedTextures = [];
+    for (const uri of att.textureUris) {
+      assetResolver.releaseTexture(uri);
+    }
+    att.textureUris = [];
+  };
+
+  const releaseItemTextures = (item: MountedSceneRecord): Set<THREE.Texture> => {
     const disposed = new Set<THREE.Texture>();
     for (const tex of item.textures) {
       if (disposed.has(tex)) continue;
@@ -1078,6 +1107,15 @@ export function createTinyVerseEngine(
       assetResolver.releaseTexture(uri);
     }
     item.textureUris = [];
+    return disposed;
+  };
+
+  const releaseRecordTexturesAll = (item: MountedSceneRecord): void => {
+    const disposed = releaseItemTextures(item);
+    for (const att of item.attachmentsById.values()) {
+      releaseAttachmentTextures(att, disposed);
+    }
+    item.attachmentsById.clear();
   };
 
   const releaseRecordHandles = (item: MountedSceneRecord): void => {
@@ -1100,13 +1138,7 @@ export function createTinyVerseEngine(
       worldGroup.remove(item.root);
       releaseRecordHandles(item);
       disposeObjectTree(item.root);
-      releaseItemTextures(item);
-      for (const att of item.attachmentsById.values()) {
-        for (const uri of att.textureUris) {
-          assetResolver.releaseTexture(uri);
-        }
-      }
-      item.attachmentsById.clear();
+      releaseRecordTexturesAll(item);
     }
     mounted = [];
     pickSyncFn?.();
@@ -1176,6 +1208,14 @@ export function createTinyVerseEngine(
   ): Promise<MountedAttachmentRecord | null> => {
     const position = resolveAttachmentPosition(attachment, spec, metrics, customSlots, surfaces);
     const textureUris: string[] = [];
+    const ownedTextures: THREE.Texture[] = [];
+    const registeredTextures = new Set<THREE.Texture>();
+    const registerTexture = (tex: THREE.Texture): void => {
+      if (!registeredTextures.has(tex)) {
+        registeredTextures.add(tex);
+        ownedTextures.push(tex);
+      }
+    };
 
     if (attachment.kind === 'procedural_3d' || attachment.kind === 'glb_mesh') {
       const partFactory = attachment.source.partId
@@ -1188,11 +1228,12 @@ export function createTinyVerseEngine(
           assetResolver,
           textures: {},
           metrics,
+          registerTexture,
           onWarning: (msg) => emit('warning', msg),
         });
         node.position.copy(position);
         node.userData.attachmentId = attachment.id;
-        return { spec: attachment, node, rig: null, textureUris };
+        return { spec: attachment, node, rig: null, textureUris, ownedTextures };
       }
       const placeholder = new THREE.Group();
       placeholder.name = `attachment_${attachment.id}`;
@@ -1204,7 +1245,7 @@ export function createTinyVerseEngine(
       );
       mesh.userData.attachmentId = attachment.id;
       placeholder.add(mesh);
-      return { spec: attachment, node: placeholder, rig: null, textureUris };
+      return { spec: attachment, node: placeholder, rig: null, textureUris, ownedTextures };
     }
 
     let atlasTex: THREE.Texture | null = null;
@@ -1241,7 +1282,7 @@ export function createTinyVerseEngine(
       });
       rig.root.userData.attachmentKey = attachment.id;
       rig.root.userData.attachmentId = attachment.id;
-      return { spec: attachment, node: rig.root, rig, textureUris };
+      return { spec: attachment, node: rig.root, rig, textureUris, ownedTextures };
     }
 
     const group = createExtrudedCutoutMesh({
@@ -1254,7 +1295,7 @@ export function createTinyVerseEngine(
     });
     group.userData.attachmentKey = attachment.id;
     group.userData.attachmentId = attachment.id;
-    return { spec: attachment, node: group, rig: null, textureUris };
+    return { spec: attachment, node: group, rig: null, textureUris, ownedTextures };
   };
 
   const resolveSurfaceTextures = async (
@@ -1305,12 +1346,17 @@ export function createTinyVerseEngine(
     root.name = `scene_${spec.id}_${mountId}`;
 
     const ownedTextures: THREE.Texture[] = [...rawTextures];
-    const plinthGroup = buildPlinth(
-      spec,
-      { uniforms, outlineMat },
-      { registerTexture: (tex) => ownedTextures.push(tex) },
-    );
-    root.add(plinthGroup);
+    const shouldBuildPlinth =
+      spec.plinth !== undefined ||
+      (spec.container.shape !== 'parametric_tiers' && spec.style !== 'studio');
+    if (shouldBuildPlinth) {
+      const plinthGroup = buildPlinth(
+        spec,
+        { uniforms, outlineMat },
+        { registerTexture: (tex) => ownedTextures.push(tex) },
+      );
+      root.add(plinthGroup);
+    }
 
     const contentGroup = new THREE.Group();
     contentGroup.name = 'scene_content';
@@ -1401,19 +1447,24 @@ export function createTinyVerseEngine(
         token,
       );
       if (!loadGate.isCurrent(token)) {
+        const disposed = new Set<THREE.Texture>();
         if (rec) {
           disposeObjectTree(rec.node);
-          for (const uri of rec.textureUris) assetResolver.releaseTexture(uri);
+          releaseAttachmentTextures(rec, disposed);
         }
         for (const prevRec of attachmentsById.values()) {
           disposeObjectTree(prevRec.node);
-          for (const uri of prevRec.textureUris) assetResolver.releaseTexture(uri);
+          releaseAttachmentTextures(prevRec, disposed);
         }
         attachmentsById.clear();
         inscriptionHandle?.dispose();
         for (const handle of buttercreamHandles) handle.dispose();
         disposeObjectTree(root);
-        for (const tex of ownedTextures) tex.dispose();
+        for (const tex of ownedTextures) {
+          if (disposed.has(tex)) continue;
+          disposed.add(tex);
+          tex.dispose();
+        }
         for (const uri of textureUris) assetResolver.releaseTexture(uri);
         return null;
       }
@@ -1988,13 +2039,14 @@ export function createTinyVerseEngine(
           active.surfaceDescriptors,
         );
         if (!loadGate.isCurrent(token)) {
+          const disposed = new Set<THREE.Texture>();
           if (rec) {
             disposeObjectTree(rec.node);
-            for (const uri of rec.textureUris) assetResolver.releaseTexture(uri);
+            releaseAttachmentTextures(rec, disposed);
           }
           for (const staged of stagedAdditions) {
             disposeObjectTree(staged.node);
-            for (const uri of staged.textureUris) assetResolver.releaseTexture(uri);
+            releaseAttachmentTextures(staged, disposed);
           }
           outlineMat.dispose();
           return 'none';
@@ -2004,7 +2056,18 @@ export function createTinyVerseEngine(
         }
       }
 
-      if (stagedAdditions.length === 0) {
+      let outlineUsed = false;
+      for (const rec of stagedAdditions) {
+        rec.node.traverse((obj) => {
+          if (outlineUsed || !(obj instanceof THREE.Mesh)) return;
+          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+          if (mats.includes(outlineMat)) {
+            outlineUsed = true;
+          }
+        });
+        if (outlineUsed) break;
+      }
+      if (!outlineUsed) {
         outlineMat.dispose();
       }
 
@@ -2014,7 +2077,7 @@ export function createTinyVerseEngine(
         if (!rec) continue;
         active.attachmentsGroup.remove(rec.node);
         disposeObjectTree(rec.node);
-        for (const uri of rec.textureUris) assetResolver.releaseTexture(uri);
+        releaseAttachmentTextures(rec);
         active.attachmentsById.delete(rem.id);
         if (rec.rig) {
           const idx = active.rigs.indexOf(rec.rig);
@@ -2065,13 +2128,7 @@ export function createTinyVerseEngine(
       worldGroup.remove(active.root);
       releaseRecordHandles(active);
       disposeObjectTree(active.root);
-      releaseItemTextures(active);
-      for (const att of active.attachmentsById.values()) {
-        for (const uri of att.textureUris) {
-          assetResolver.releaseTexture(uri);
-        }
-      }
-      active.attachmentsById.clear();
+      releaseRecordTexturesAll(active);
       syncStudioTurntable();
       pickSyncFn?.();
       notifyAddonsSpecChange(replacement.spec, 'L3_STRUCTURAL');
@@ -2415,13 +2472,7 @@ export function createTinyVerseEngine(
     disposeObjectTree,
     releaseRecordTextures: (item) => {
       releaseRecordHandles(item);
-      releaseItemTextures(item);
-      for (const att of item.attachmentsById.values()) {
-        for (const uri of att.textureUris) {
-          assetResolver.releaseTexture(uri);
-        }
-      }
-      item.attachmentsById.clear();
+      releaseRecordTexturesAll(item);
     },
     orientBillboards: orientBillboardsToward,
   };

@@ -30,7 +30,7 @@ export const CAKE_TOPPER_IDS = [
 export type CakeTopperId = (typeof CAKE_TOPPER_IDS)[number];
 
 /**
- * Normalizes SweetDraft topper geometry (~0.75 cake radius) down to TinyVerse
+ * Normalizes reference topper geometry (~0.75 cake radius) down to TinyVerse
  * miniature parametric_tiers proportions (~0.24 cake radius => ~0.32x).
  */
 const TOPPER_UNIT_SCALE = 0.32;

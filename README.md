@@ -109,12 +109,18 @@ engine.start();
 // Smooth camera preset transition
 engine.setCameraPreset('hero_45', false);
 
-// Toggle lighting preset or switch modality without rebuilding kit registries
+// Switch studio lighting preset while in studio PBR mode
 const lightPresetIds = Object.keys(STUDIO_LIGHT_PRESETS); // patisserie_warm, minimal_bright, editorial_moody
 await engine.updateSpec({
   ...history.current,
-  style: 'toon',
+  style: 'studio',
   environment: { ...history.current.environment, studioLightPreset: lightPresetIds[2] },
+});
+
+// Toggle rendering modality without rebuilding kit registries
+await engine.updateSpec({
+  ...history.current,
+  style: 'toon',
 });
 ```
 

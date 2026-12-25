@@ -91,6 +91,7 @@ export interface ToonStyleState {
   camera: THREE.Camera | null;
   light: THREE.DirectionalLight | null;
   ambientLight: THREE.AmbientLight | null;
+  hemiLight: THREE.HemisphereLight | null;
   currentMood: MoodValues;
   currentWeather: WeatherValues;
   currentCombined: MoodValues;
@@ -98,6 +99,10 @@ export interface ToonStyleState {
 }
 
 const DEFAULT_CAMERA_POS = new THREE.Vector3(3, 3, 3);
+const toonOwnedLightsMap = new WeakMap<
+  ToonStyleState,
+  Array<THREE.HemisphereLight | THREE.DirectionalLight>
+>();
 
 function disposeGroupMeshes(group: THREE.Group | null): void {
   if (!group) return;
@@ -165,6 +170,11 @@ function applyEnvironmentToState(
   if (state.ambientLight) {
     state.ambientLight.color.set(combined.shadowTint);
   }
+  if (state.hemiLight) {
+    state.hemiLight.color.set(combined.lightColor);
+    state.hemiLight.groundColor.set(combined.shadowTint);
+    state.hemiLight.intensity = 0.35 + 0.55 * combined.lightIntensity;
+  }
 }
 
 /**
@@ -216,6 +226,28 @@ export function createToonStyle(): StylePlugin<ToonStyleContext, ToonStyleState>
       if (particles) root.add(particles);
       if (weatherParticles) root.add(weatherParticles);
 
+      const ownedLights: Array<THREE.HemisphereLight | THREE.DirectionalLight> = [];
+      let dirLight: THREE.DirectionalLight | null = context.light ?? null;
+      let hemiLight: THREE.HemisphereLight | null = null;
+      if (!dirLight) {
+        dirLight = new THREE.DirectionalLight(MOOD_PRESETS.day.lightColor, MOOD_PRESETS.day.lightIntensity);
+        dirLight.name = 'toon-key-light';
+        dirLight.position.set(2.5, 4.2, 3.0);
+        dirLight.castShadow = false;
+        root.add(dirLight);
+        ownedLights.push(dirLight);
+      }
+      if (!context.ambientLight) {
+        hemiLight = new THREE.HemisphereLight(
+          MOOD_PRESETS.day.lightColor,
+          MOOD_PRESETS.day.shadowTint,
+          0.9,
+        );
+        hemiLight.name = 'toon-hemi-light';
+        root.add(hemiLight);
+        ownedLights.push(hemiLight);
+      }
+
       if (context.scene) {
         context.scene.add(root);
       }
@@ -230,13 +262,17 @@ export function createToonStyle(): StylePlugin<ToonStyleContext, ToonStyleState>
         particles,
         weatherParticles,
         camera: context.camera ?? null,
-        light: context.light ?? null,
+        light: dirLight,
         ambientLight: context.ambientLight ?? null,
+        hemiLight,
         currentMood: { ...MOOD_PRESETS.day },
         currentWeather: { ...WEATHER_PRESETS.clear },
         currentCombined: { ...MOOD_PRESETS.day },
         windStrength: 0,
       };
+      if (ownedLights.length > 0) {
+        toonOwnedLightsMap.set(state, ownedLights);
+      }
 
       applyEnvironmentToState(state, spec.environment, spec.palette);
       return state;
@@ -259,6 +295,16 @@ export function createToonStyle(): StylePlugin<ToonStyleContext, ToonStyleState>
       state.clouds?.dispose();
       disposeGroupMeshes(state.particles);
       disposeGroupMeshes(state.weatherParticles);
+      const ownedLights = toonOwnedLightsMap.get(state);
+      if (ownedLights) {
+        for (const light of ownedLights) {
+          light.parent?.remove(light);
+          light.dispose();
+          if (state.light === light) state.light = null;
+          if (state.hemiLight === light) state.hemiLight = null;
+        }
+        toonOwnedLightsMap.delete(state);
+      }
       state.root.parent?.remove(state.root);
     },
   };

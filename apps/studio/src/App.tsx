@@ -217,6 +217,7 @@ export function App(): ReactElement {
   // Keep live drag/select addon callbacks synchronized without recreating editorAddon.
   editorCallbacksRef.current = {
     onSelect: (id) => {
+      if (isStreetOverviewMode(viewModeRef.current, inStreetCloseupRef.current)) return;
       commitSelectedAttachmentId(id);
     },
     onDrag: (id, surfaceId, uv) => {

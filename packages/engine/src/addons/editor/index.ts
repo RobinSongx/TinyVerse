@@ -105,14 +105,12 @@ function resolveSurfaceForAttachment(
   record: MountedSceneRecord,
   attachment: MountedAttachmentRecord,
 ): SurfaceDescriptor | null {
+  if (attachment.spec.anchor.mode !== 'surface') return null;
   const descriptors = host.getSurfaceDescriptors(record.spec.id);
   if (descriptors.length === 0) return null;
-  if (attachment.spec.anchor.mode === 'surface') {
-    const targetId = attachment.spec.anchor.surfaceId;
-    const match = descriptors.find((d) => d.surfaceId === targetId);
-    if (match) return match;
-  }
-  return descriptors[0];
+  const targetId = attachment.spec.anchor.surfaceId;
+  const match = descriptors.find((d) => d.surfaceId === targetId);
+  return match ?? descriptors[0];
 }
 
 /**
