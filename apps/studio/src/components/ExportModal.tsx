@@ -10,7 +10,7 @@ import {
   type VideoDurationSec,
 } from '@tinyverse/engine/export';
 import type { MoodId, WeatherId } from '@tinyverse/schema';
-import { buildEmbedSnippet, type EmbedMode } from '../studioModel';
+import { buildEmbedSnippet, resolveKitSymbol, type EmbedMode } from '../studioModel';
 
 export interface ExportModalProps {
   open: boolean;
@@ -86,8 +86,7 @@ export function ExportModal({
     [activeKit, embedMode, mood, weather, embedSrc],
   );
   const setupHint = useMemo(() => {
-    const kitSymbol =
-      activeKit === 'box' ? 'boxKit' : activeKit === 'drink' ? 'drinkKit' : 'customKit';
+    const kitSymbol = resolveKitSymbol(activeKit);
     const addonLine =
       embedMode === 'street'
         ? '  engine?.useAddon(createStreetAddon());\n'
@@ -311,8 +310,8 @@ export function ExportModal({
           <pre className="code-block">{setupHint}</pre>
           <div className="export-row">
             <span style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
-              In v0.1, kit and mode declare metadata/events — register kits &amp; addons on
-              tinyverse-ready. Attributes are HTML-escaped.
+              Register kits &amp; addons on tinyverse-ready (v0.2 supports drinkKit, boxKit, and
+              cakeKit). Attributes are HTML-escaped.
             </span>
             <button type="button" className="btn btn-sm" onClick={() => void handleCopySnippet()}>
               {copied ? 'Copied!' : 'Copy Snippet'}
