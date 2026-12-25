@@ -119,7 +119,7 @@ export const CAKE_PRESETS: TinySceneSpec[] = [
       {
         id: 'vl_crown_1',
         kind: 'procedural_3d',
-        anchor: { mode: 'surface', surfaceId: 'tier_0', uv: [0.5, 0.33] },
+        anchor: { mode: 'surface', surfaceId: 'tier_0', uv: [0.5, 0.38] },
         source: { partId: 'mini_crown', color: '#DFBC70' },
         transform: { scale: 0.9, yawDeg: 0 },
       },

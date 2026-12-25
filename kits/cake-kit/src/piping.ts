@@ -539,7 +539,16 @@ function buildDripRibbonPiping(layout: TierLayout, accentColor: string): THREE.G
       bow.rotation.y = Math.atan2(cheekAnchor.nx, cheekAnchor.nz);
       group.add(bow);
     } else {
-      const front = ring.reduce((best, curr) => (curr.z > best.z ? curr : best));
+      const front =
+        tier.shape === 'square'
+          ? { x: 0, z: tier.radius, nx: 0, nz: 1 }
+          : ring.reduce((best, curr) => {
+              if (curr.z > best.z + 1e-6) return curr;
+              if (Math.abs(curr.z - best.z) <= 1e-6 && Math.abs(curr.x) < Math.abs(best.x)) {
+                return curr;
+              }
+              return best;
+            });
       const bow = buildSatinBow(ribbonMat, bowScale);
       bow.position.set(
         front.x,

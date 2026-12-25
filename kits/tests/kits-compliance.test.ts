@@ -720,7 +720,16 @@ describe('Official pure-3D cake kit compliance (@tinyverse/kit-cake)', () => {
           // Keep ganache cap below top inscription clearance (topY + 0.0042 for h=0.14)
           expect(capBox.max.y).toBeLessThan(0.29 + 0.003);
           expect(node.getObjectByName('drip_skirt_0')).toBeTruthy();
-          expect(node.getObjectByName('satin_ribbon_bow')).toBeTruthy();
+          const bows = node.children.filter((child) => child.name === 'satin_ribbon_bow');
+          expect(bows.length).toBe(2);
+          if (shape === 'round' || shape === 'square') {
+            for (const bow of bows) {
+              expect(
+                Math.abs(bow.position.x),
+                `drip_ribbon_${shape} bow should sit front-center, got x=${bow.position.x}`,
+              ).toBeLessThan(0.01);
+            }
+          }
         }
       }
     }
