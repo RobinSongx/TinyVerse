@@ -427,6 +427,19 @@ describe('@tinyverse/engine/styles/studio', () => {
     expect(`#${(scene.background as THREE.Color).getHexString()}`.toUpperCase()).toBe('#123456');
     expect(scene.environment).toBe(priorEnv);
     expect(scene.environmentIntensity).toBeCloseTo(0.77, 4);
+
+    // Calls on a disposed handle must not mutate the restored scene or plate radius
+    const radiusBeforePostDispose = state.plateRadius;
+    studio.applyEnvironment!(
+      state,
+      { mood: 'night', weather: 'rain', studioLightPreset: 'editorial_moody' },
+      makeSpec().palette,
+    );
+    state.setBackdropVisible(false);
+    studio.updateTurntableRadius(state, 1.6);
+    expect(scene.background).toBe(priorBg);
+    expect(scene.environmentIntensity).toBeCloseTo(0.77, 4);
+    expect(state.plateRadius).toBe(radiusBeforePostDispose);
   });
 
   it('(f) switches live TinyVerseEngine toon (ortho) -> studio (persp) -> toon (ortho) with renderer config, turntable sizing, transparent snapshot, and restoreViewState round-trip', async () => {
@@ -440,7 +453,13 @@ describe('@tinyverse/engine/styles/studio', () => {
 
     const engine = createTinyVerseEngine(canvas, { rendererFactory: () => renderer });
     let hostRef: EngineAddonHost | null = null;
-    const setCameraSpy = vi.fn();
+    const bridgeCalls: string[] = [];
+    const setCameraSpy = vi.fn((_cam: THREE.OrthographicCamera | THREE.PerspectiveCamera) => {
+      bridgeCalls.push('setCamera');
+    });
+    const syncAfterTeleportSpy = vi.fn(() => {
+      bridgeCalls.push('syncAfterTeleport');
+    });
     engine.useAddon({
       id: 'studio-probe',
       attach(host) {
@@ -450,7 +469,7 @@ describe('@tinyverse/engine/styles/studio', () => {
         host.registerControlsBridge({
           getAutoRotate: () => false,
           setAutoRotate: () => {},
-          syncAfterTeleport: () => {},
+          syncAfterTeleport: syncAfterTeleportSpy,
           getTarget: () => target.clone(),
           setTarget: (x, y, z) => target.set(x, y, z),
           setCamera: setCameraSpy,
@@ -475,6 +494,7 @@ describe('@tinyverse/engine/styles/studio', () => {
 
     // Start an animated preset so we can verify switching cancels in-flight presetAnim
     engine.setCameraPreset('top', false);
+    bridgeCalls.length = 0;
 
     // 2. Switch toon -> studio (perspective, FOV 40, schema-clamped cake radius=0.42 -> turntable=1.32, vs initial 1.38)
     await engine.loadSpec(
@@ -497,6 +517,9 @@ describe('@tinyverse/engine/styles/studio', () => {
     expect(hostRef!.camera).toBeInstanceOf(THREE.PerspectiveCamera);
     expect((hostRef!.camera as THREE.PerspectiveCamera).fov).toBe(40);
     expect(setCameraSpy).toHaveBeenLastCalledWith(hostRef!.camera);
+    expect(syncAfterTeleportSpy).toHaveBeenCalled();
+    expect(bridgeCalls.indexOf('setCamera')).toBeGreaterThanOrEqual(0);
+    expect(bridgeCalls[bridgeCalls.indexOf('setCamera') + 1]).toBe('syncAfterTeleport');
     expect(renderer.toneMapping).toBe(THREE.ACESFilmicToneMapping);
     expect(renderer.shadowMap.enabled).toBe(true);
 
@@ -549,10 +572,13 @@ describe('@tinyverse/engine/styles/studio', () => {
     expect(Number.isFinite(studioSaved.cameraDistance)).toBe(true);
 
     // 3. Switch studio -> toon (orthographic)
+    bridgeCalls.length = 0;
     await engine.loadSpec(makeToonSpec(), { animateEntrance: false });
     expect(engine.getProjection()).toBe('orthographic');
     expect(hostRef!.camera).toBeInstanceOf(THREE.OrthographicCamera);
     expect(setCameraSpy).toHaveBeenLastCalledWith(hostRef!.camera);
+    expect(bridgeCalls.indexOf('setCamera')).toBeGreaterThanOrEqual(0);
+    expect(bridgeCalls[bridgeCalls.indexOf('setCamera') + 1]).toBe('syncAfterTeleport');
     expect(hostRef!.scene.getObjectByName('studio-turntable')).toBeUndefined();
     expect(renderer.toneMapping).toBe(THREE.NoToneMapping);
     expect(renderer.shadowMap.enabled).toBe(false);

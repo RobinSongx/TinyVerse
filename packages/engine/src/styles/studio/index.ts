@@ -340,6 +340,7 @@ export function setupStudioEnvMap(
  */
 export function createStudioStyle(): StudioStylePlugin {
   const updateTurntableRadius = (state: StudioStyleState, maxRadius: number): void => {
+    if (state.disposed) return;
     const safeRadius = Number.isFinite(maxRadius) ? Math.max(0, maxRadius) : 0.75;
     const target = Math.max(
       MIN_PLATE_RADIUS,
@@ -404,6 +405,7 @@ export function createStudioStyle(): StudioStylePlugin {
         fillLight: null,
         frontBounceLight: null,
         setBackdropVisible(visible: boolean): void {
+          if (state.disposed) return;
           state.backdropVisible = visible;
           if (!state.scene) return;
           if (visible) {
@@ -552,6 +554,7 @@ export function createStudioStyle(): StudioStylePlugin {
     },
 
     applyEnvironment(state: StudioStyleState, env: EnvironmentSpec, palette: PaletteSpec): void {
+      if (state.disposed) return;
       if (env.studioLightPreset) {
         state.preset = env.studioLightPreset;
       }

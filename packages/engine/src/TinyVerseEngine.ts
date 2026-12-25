@@ -1037,6 +1037,7 @@ export function createTinyVerseEngine(
         height: viewportHeight,
       });
       controlsBridge?.setCamera?.(nextCam);
+      controlsBridge?.syncAfterTeleport();
     }
     activeStyleState =
       nextPlugin.setup?.(
