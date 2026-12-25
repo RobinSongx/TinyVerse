@@ -15,11 +15,13 @@ import {
 } from '@tinyverse/engine';
 import {
   PLINTH_SIZE,
+  surfaceUvToNormalized,
   validateSpec,
   type SignboardSpec,
   type TinySceneSpec,
 } from '@tinyverse/schema';
 import { boxKit } from '@tinyverse/kit-box';
+import { CAKE_PROMPTS, cakeKit } from '@tinyverse/kit-cake';
 import { drinkKit } from '@tinyverse/kit-drink';
 
 const KITS_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -477,6 +479,338 @@ describe('Official reference kits compliance (@tinyverse/kit-drink & @tinyverse/
       for (const { label, pattern } of forbiddenPatterns) {
         if (pattern.test(content)) {
           violations.push(`${rel}: forbidden import/reference "${label}"`);
+        }
+      }
+    }
+
+    expect(violations).toEqual([]);
+  });
+});
+
+function assertFiniteObjectTree(root: THREE.Object3D, label: string): { meshCount: number; hasNonEmpty: boolean } {
+  root.updateMatrixWorld(true);
+  let meshCount = 0;
+  let totalVertices = 0;
+
+  root.traverse((obj) => {
+    for (const elem of obj.matrixWorld.elements) {
+      expect(Number.isFinite(elem), `${label}/${obj.name || obj.type} has non-finite matrixWorld`).toBe(true);
+    }
+    if (!(obj instanceof THREE.Mesh)) return;
+    meshCount += 1;
+    const pos = obj.geometry?.getAttribute('position');
+    if (pos) {
+      totalVertices += pos.count;
+      for (let i = 0; i < pos.count; i += 1) {
+        expect(Number.isFinite(pos.getX(i)), `${label}/${obj.name} vertex ${i} x is non-finite`).toBe(true);
+        expect(Number.isFinite(pos.getY(i)), `${label}/${obj.name} vertex ${i} y is non-finite`).toBe(true);
+        expect(Number.isFinite(pos.getZ(i)), `${label}/${obj.name} vertex ${i} z is non-finite`).toBe(true);
+      }
+    }
+    if (obj instanceof THREE.InstancedMesh) {
+      const arr = obj.instanceMatrix.array;
+      for (let i = 0; i < arr.length; i += 1) {
+        expect(Number.isFinite(arr[i]), `${label}/${obj.name} instanceMatrix[${i}] is non-finite`).toBe(true);
+      }
+    }
+  });
+
+  return { meshCount, hasNonEmpty: meshCount > 0 && totalVertices > 0 };
+}
+
+function buildCakePresetScene(spec: TinySceneSpec) {
+  const harness = makeBuildContext(spec);
+  const root = new THREE.Group();
+  root.name = `cake_scene_${spec.id}`;
+
+  const containerRes = buildContainer(spec, {}, {
+    uniforms: harness.uniforms,
+    outlineMat: harness.ctx.outlineMat,
+  });
+  harness.ctx.metrics = containerRes.metrics;
+  root.add(containerRes.group);
+
+  if (spec.topper) {
+    const topperFactory = cakeKit.toppers?.[spec.topper.type];
+    expect(topperFactory, `cake/${spec.id}: missing piping topper factory "${spec.topper.type}"`).toBeTypeOf('function');
+    root.add(topperFactory!(spec.topper, spec.container, harness.ctx));
+  }
+
+  const surfaces = containerRes.metrics.surfaceDescriptors ?? [];
+  const attachmentsGroup = new THREE.Group();
+  attachmentsGroup.name = 'attachments';
+  for (const attachment of spec.attachments) {
+    if (attachment.kind !== 'procedural_3d' || !attachment.source.partId) continue;
+    const partFactory = cakeKit.parts?.[attachment.source.partId];
+    expect(partFactory, `cake/${spec.id}: missing part factory "${attachment.source.partId}"`).toBeTypeOf('function');
+    const node = partFactory!(attachment, harness.ctx);
+    if (attachment.anchor.mode === 'surface') {
+      const anchor = attachment.anchor;
+      const surf = surfaces.find((d) => d.surfaceId === anchor.surfaceId);
+      expect(surf, `cake/${spec.id}: missing surface "${anchor.surfaceId}"`).toBeDefined();
+      const { x: normX, z: normZ } = surfaceUvToNormalized(anchor.uv);
+      node.position.set(
+        normX * surf!.radiusX,
+        surf!.centerY + (anchor.offsetY ?? 0),
+        normZ * surf!.radiusZ,
+      );
+    }
+    attachmentsGroup.add(node);
+  }
+  root.add(attachmentsGroup);
+  root.updateMatrixWorld(true);
+
+  return { root, containerRes, harness };
+}
+
+function findMaterialHex(obj: THREE.Object3D, name: string): string | null {
+  const mesh = obj.getObjectByName(name) as THREE.Mesh | undefined;
+  if (!mesh || !(mesh instanceof THREE.Mesh)) return null;
+  const mat = (Array.isArray(mesh.material) ? mesh.material[0] : mesh.material) as {
+    color?: THREE.Color;
+  };
+  return mat?.color ? `#${mat.color.getHexString()}`.toUpperCase() : null;
+}
+
+describe('Official pure-3D cake kit compliance (@tinyverse/kit-cake)', () => {
+  const EXPECTED_PIPING_IDS = ['drip_ribbon', 'korean_minimal', 'vintage_lambeth'];
+  const EXPECTED_PART_IDS = [
+    'bow_satin',
+    'candle_minimal',
+    'candle_number',
+    'candle_spiral',
+    'flower_daisy',
+    'fruit_blueberry',
+    'fruit_strawberry',
+    'macaron',
+    'mini_crown',
+    'pearl_chain',
+    'sign_acrylic_heart',
+    'sign_cloud',
+    'sign_hbd_gold',
+  ];
+  const EXPECTED_PRESET_IDS = [
+    'cake-korean-minimal',
+    'cake-simple-birthday',
+    'cake-strawberry-drip',
+    'cake-vintage-lambeth',
+  ];
+
+  it('(a) exports full CategoryKit contract and validates all 4 presets with zero warnings', () => {
+    expect(cakeKit.id).toBe('cake');
+    expect(cakeKit.defaultStyle).toBe('studio');
+    expect(Object.keys(cakeKit.toppers ?? {}).sort()).toEqual(EXPECTED_PIPING_IDS);
+    expect(Object.keys(cakeKit.parts ?? {}).sort()).toEqual(EXPECTED_PART_IDS);
+    expect(cakeKit.presets.map((p) => p.id).sort()).toEqual(EXPECTED_PRESET_IDS);
+
+    for (const preset of cakeKit.presets) {
+      const { spec, warnings } = validateSpec(preset);
+      expect(warnings, `cake/${preset.id} warnings: ${warnings.join('; ')}`).toEqual([]);
+      expect(spec.kit).toBe('cake');
+      expect(spec.style).toBe('studio');
+      expect(spec.container.shape).toBe('parametric_tiers');
+    }
+
+    const dripPreset = cakeKit.presets.find((p) => p.id === 'cake-strawberry-drip')!;
+    expect(dripPreset.container.shape).toBe('parametric_tiers');
+    if (dripPreset.container.shape === 'parametric_tiers') {
+      expect(dripPreset.container.tiers.length).toBe(2);
+      const bottomTier = dripPreset.container.tiers[0];
+      const topTier = dripPreset.container.tiers[1];
+      const tier0Atts = dripPreset.attachments.filter(
+        (a) => a.anchor.mode === 'surface' && a.anchor.surfaceId === 'tier_0',
+      );
+      const tier1Atts = dripPreset.attachments.filter(
+        (a) => a.anchor.mode === 'surface' && a.anchor.surfaceId === 'tier_1',
+      );
+      expect(tier0Atts.length).toBeGreaterThanOrEqual(1);
+      expect(tier1Atts.length).toBeGreaterThanOrEqual(1);
+      for (const att of tier1Atts) {
+        if (att.anchor.mode !== 'surface') continue;
+        const { x, z } = surfaceUvToNormalized(att.anchor.uv);
+        const worldR = Math.hypot(x * bottomTier.radius, z * bottomTier.radius);
+        expect(worldR, `${att.id} must clear upper tier_0 radius`).toBeGreaterThan(topTier.radius + 0.015);
+        expect(worldR, `${att.id} must stay inside lower tier_1 radius`).toBeLessThan(bottomTier.radius - 0.01);
+      }
+    }
+
+    const simpleBday = cakeKit.presets.find((p) => p.id === 'cake-simple-birthday')!;
+    expect(simpleBday.surfaces.inscription?.inscription?.text).toBe('Happy Birthday');
+
+    const registries = createEngineRegistries();
+    registries.registerKit(cakeKit);
+    expect(registries.getKit('cake')).toBe(cakeKit);
+    expect(registries.getTopper('vintage_lambeth', 'cake')).toBeTypeOf('function');
+    expect(registries.getPart('candle_number', 'cake')).toBeTypeOf('function');
+  });
+
+  it('(b) builds every preset with valid non-NaN geometry seated cleanly on its cake board', () => {
+    for (const preset of cakeKit.presets) {
+      const { root, containerRes, harness } = buildCakePresetScene(preset);
+      const outlineDisposeSpy = vi.spyOn(harness.ctx.outlineMat, 'dispose');
+
+      const { hasNonEmpty } = assertFiniteObjectTree(root, preset.id);
+      expect(hasNonEmpty, `cake/${preset.id} produced empty geometry`).toBe(true);
+
+      const board = root.getObjectByName('cake_board') as THREE.Mesh | undefined;
+      expect(board, `cake/${preset.id} missing cake_board`).toBeTruthy();
+      const boardBox = new THREE.Box3().setFromObject(board!);
+      expect(boardBox.max.y).toBeLessThanOrEqual(0.002);
+      expect(boardBox.min.y).toBeGreaterThanOrEqual(-0.02);
+
+      const solidBox = computeBounds(root, false);
+      expect(solidBox.isEmpty()).toBe(false);
+      expect(solidBox.max.y, `cake/${preset.id} height`).toBeGreaterThan(containerRes.metrics.height);
+      expect(solidBox.min.y, `cake/${preset.id} seated on board`).toBeGreaterThanOrEqual(boardBox.min.y - 0.001);
+
+      // Verify every non-board mesh stays cleanly seated on or above the cake board
+      root.traverse((obj) => {
+        if (!(obj instanceof THREE.Mesh) || obj.name === 'cake_board' || obj.userData.isOutline) return;
+        const meshBox = new THREE.Box3().setFromObject(obj);
+        if (meshBox.isEmpty()) return;
+        expect(
+          meshBox.min.y,
+          `cake/${preset.id}/${obj.name} pierces below cake board`,
+        ).toBeGreaterThanOrEqual(boardBox.min.y - 0.002);
+      });
+
+      expect(outlineDisposeSpy).not.toHaveBeenCalled();
+    }
+  });
+
+  it('(c) builds all 3 piping styles across shapes and all 13 procedural toppers with color/text support', () => {
+    const shapes = ['round', 'square', 'heart'] as const;
+    for (const shape of shapes) {
+      const spec: TinySceneSpec = {
+        ...cakeKit.presets[0],
+        id: `test_piping_${shape}`,
+        container: {
+          shape: 'parametric_tiers',
+          tiers: [
+            { radius: 0.28, height: 0.15, shape },
+            { radius: 0.18, height: 0.14, shape },
+          ],
+        },
+      };
+      const harness = makeBuildContext(spec);
+
+      for (const pipingId of EXPECTED_PIPING_IDS) {
+        const factory = cakeKit.toppers?.[pipingId];
+        expect(factory, `missing piping factory "${pipingId}"`).toBeTypeOf('function');
+        const node = factory!(
+          { type: pipingId, color: '#D8A2B0', accessories: [] },
+          spec.container,
+          harness.ctx,
+        );
+        const info = assertFiniteObjectTree(node, `${pipingId}_${shape}`);
+        expect(info.hasNonEmpty, `${pipingId}_${shape} empty`).toBe(true);
+
+        if (pipingId === 'vintage_lambeth') {
+          let instancedCount = 0;
+          node.traverse((obj) => {
+            if (obj instanceof THREE.InstancedMesh) instancedCount += 1;
+          });
+          expect(instancedCount, `vintage_lambeth_${shape} should use InstancedMesh shells`).toBeGreaterThanOrEqual(4);
+        }
+
+        if (pipingId === 'drip_ribbon') {
+          const cap1 = node.getObjectByName('drip_cap_1') as THREE.Mesh | undefined;
+          expect(cap1, `drip_ribbon_${shape} missing drip_cap_1`).toBeTruthy();
+          const capBox = new THREE.Box3().setFromObject(cap1!);
+          // Keep ganache cap below top inscription clearance (topY + 0.0042 for h=0.14)
+          expect(capBox.max.y).toBeLessThan(0.29 + 0.003);
+          expect(node.getObjectByName('drip_skirt_0')).toBeTruthy();
+          expect(node.getObjectByName('satin_ribbon_bow')).toBeTruthy();
+        }
+      }
+    }
+
+    const harness = makeBuildContext(cakeKit.presets[0]);
+    for (const partId of EXPECTED_PART_IDS) {
+      const factory = cakeKit.parts?.[partId];
+      expect(factory, `missing part factory "${partId}"`).toBeTypeOf('function');
+      const node = factory!(
+        {
+          id: `test_${partId}`,
+          kind: 'procedural_3d',
+          anchor: { mode: 'surface', surfaceId: 'tier_0', uv: [0.5, 0.5] },
+          source: { partId, ...(partId === 'candle_number' ? { text: '7' } : {}) },
+          transform: { scale: 1.0, yawDeg: 0 },
+        },
+        harness.ctx,
+      );
+      const info = assertFiniteObjectTree(node, `part_${partId}`);
+      expect(info.hasNonEmpty, `part_${partId} produced empty geometry`).toBe(true);
+      const box = new THREE.Box3().setFromObject(node);
+      expect(box.max.y - box.min.y, `part_${partId} should have positive height`).toBeGreaterThan(0.01);
+    }
+
+    // Verify source.color overrides propagate cleanly to colorizable toppers
+    const colorChecks: Array<{ partId: string; meshName: string; hex: string }> = [
+      { partId: 'bow_satin', meshName: 'bow_knot', hex: '#4477AA' },
+      { partId: 'candle_spiral', meshName: 'candle_spiral_wax', hex: '#AA4466' },
+      { partId: 'candle_minimal', meshName: 'candle_minimal_wax', hex: '#558877' },
+      { partId: 'candle_number', meshName: 'candle_number_wax', hex: '#C86688' },
+      { partId: 'macaron', meshName: 'macaron_shell_top', hex: '#88AA99' },
+      { partId: 'sign_acrylic_heart', meshName: 'acrylic_heart_plaque', hex: '#CC5577' },
+      { partId: 'flower_daisy', meshName: 'daisy_petal_0', hex: '#EECCDD' },
+      { partId: 'mini_crown', meshName: 'crown_band', hex: '#C0C4CC' },
+      { partId: 'pearl_chain', meshName: 'pearl_bead_0', hex: '#E8D6DD' },
+    ];
+    for (const check of colorChecks) {
+      const node = cakeKit.parts![check.partId](
+        {
+          id: `color_${check.partId}`,
+          kind: 'procedural_3d',
+          anchor: { mode: 'surface', surfaceId: 'tier_0', uv: [0.5, 0.5] },
+          source: {
+            partId: check.partId,
+            color: check.hex,
+            ...(check.partId === 'candle_number' ? { text: '8' } : {}),
+          },
+        },
+        harness.ctx,
+      );
+      expect(findMaterialHex(node, check.meshName), `${check.partId} should honor source.color`).toBe(check.hex);
+      if (check.partId === 'candle_number') {
+        expect(node.userData.digitText).toBe('8');
+      }
+    }
+  });
+
+  it('(d) populates CAKE_PROMPTS with all required prompt pack fields', () => {
+    expect(cakeKit.prompts).toBe(CAKE_PROMPTS);
+    expect(CAKE_PROMPTS.vlmSystemPrompt.trim().length).toBeGreaterThan(80);
+    expect(CAKE_PROMPTS.wrapPromptTemplate.trim().length).toBeGreaterThan(40);
+    expect(CAKE_PROMPTS.stickerSheetPromptTemplate.trim().length).toBeGreaterThan(40);
+    expect(CAKE_PROMPTS.photoRenderPromptTemplate?.trim().length).toBeGreaterThan(40);
+    expect(CAKE_PROMPTS.negativePrompt?.trim().length).toBeGreaterThan(10);
+    expect((CAKE_PROMPTS.styleKeywords ?? []).length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('(e) forbids three/tsl, React, internal materials imports, and pricing/shop/SaaS code in kits/cake-kit', () => {
+    const cakeSrcDir = path.join(KITS_ROOT, 'cake-kit/src');
+    const cakeFiles = listSourceFiles(cakeSrcDir);
+    expect(cakeFiles.length).toBeGreaterThanOrEqual(5);
+
+    const forbiddenPatterns: Array<{ label: string; pattern: RegExp }> = [
+      { label: 'three/tsl', pattern: /from\s+['"]three\/tsl|import\s*\(\s*['"]three\/tsl/ },
+      { label: 'engine/src/materials', pattern: /engine\/src\/materials/ },
+      { label: 'react', pattern: /from\s+['"]react(?:-dom)?(?:\/|['"])/ },
+      {
+        label: 'pricing/shop/SaaS',
+        pattern:
+          /\b(?:unitPrice|basePrice|priceDelta|ShopConfig|orderNote|currency|CNY|payment)\b|@supabase\/supabase-js|\bcredit[_]ledger\b|creem[-_\s/]*webhook/i,
+      },
+    ];
+
+    const violations: string[] = [];
+    for (const file of cakeFiles) {
+      const content = fs.readFileSync(file, 'utf8');
+      const rel = path.relative(KITS_ROOT, file);
+      for (const { label, pattern } of forbiddenPatterns) {
+        if (pattern.test(content)) {
+          violations.push(`${rel}: forbidden reference "${label}"`);
         }
       }
     }
